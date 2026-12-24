@@ -40,15 +40,22 @@ def _max_tokens(count):
     return min(8192, 512 + count * 30)
 
 
-def _build_prompt(count, loc, interests=None):
+def _build_prompt(count, loc, interests=None, avoid=None):
     """
     Phrase the generation instruction in the user's language.
 
     With `interests` (short descriptions from the account's search profile),
     the queries are about those subjects, in short runs of related searches,
-    instead of a mix of everyday topics.
+    instead of a mix of everyday topics. `avoid` lists recent searches the
+    model must not repeat.
     """
     lang = language_name(loc)
+    avoid_clause = ""
+    if avoid:
+        avoid_clause = (
+            "Avoid repeating or closely paraphrasing these recent searches: "
+            f"{'; '.join(avoid)}. "
+        )
     if interests:
         listed = "; ".join(interests)
         return (
@@ -60,7 +67,7 @@ def _build_prompt(count, loc, interests=None):
             f"film, a chapter, a question), the way someone digs into a topic. "
             f"Use real names and details. Keep each query short and natural "
             f"(about 2 to 8 words), mostly lowercase, with no numbering, no "
-            f"quotes and no explanations. "
+            f"quotes and no explanations. {avoid_clause}"
             f"Return ONLY a JSON array of {count} distinct strings."
         )
     return (
@@ -69,7 +76,7 @@ def _build_prompt(count, loc, interests=None):
         f"(locale {loc}). Mix everyday topics: news, weather, recipes, sports, "
         f"shopping, how-to, entertainment, technology, health and local "
         f"interests. Keep each query short and natural (about 2 to 6 words), "
-        f"with no numbering, no quotes and no explanations. "
+        f"with no numbering, no quotes and no explanations. {avoid_clause}"
         f"Return ONLY a JSON array of {count} distinct strings."
     )
 
@@ -254,6 +261,7 @@ def generate_queries(
     base_url="",
     logger=None,
     interests=None,
+    avoid=None,
 ):
     """Generate up to `count` search queries in `locale`'s language via an LLM.
 
@@ -267,6 +275,7 @@ def generate_queries(
         logger (callable, optional): logging function.
         interests (list[str], optional): subjects from the account's search
             profile to focus the queries on.
+        avoid (list[str], optional): already-used queries the model must not repeat.
 
     Returns:
         list[str]: query strings, or ``[]`` on any failure. Never raises.
@@ -286,7 +295,7 @@ def generate_queries(
         return []
 
     model = (model or "").strip() or DEFAULT_MODELS[provider]
-    prompt = _build_prompt(count, locale, interests)
+    prompt = _build_prompt(count, locale, interests, avoid)
 
     try:
         if provider == "openai-compatible":

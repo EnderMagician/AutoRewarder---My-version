@@ -135,6 +135,8 @@ class GlobalSettingsManager:
             # failed after being marked as done).
             "force_daily_tasks": False,
             "force_visual_search": False,
+            # Run the Daily Set before the PC phase's searches instead of after.
+            "daily_first": False,
             # Default query counts.
             "queries_pc": 30,
             "queries_mobile": 20,
@@ -175,6 +177,9 @@ class GlobalSettingsManager:
             # "pending" -> prompt now,
             # "disabled" -> don't prompt
             "star_prompt_status": None,
+            # Whether Daily Tasks and Visual Search are enabled at all
+            "enable_daily_tasks": True,
+            "enable_visual_search": True,
         }
 
         if APP_DIR and not os.path.exists(APP_DIR):
@@ -261,6 +266,26 @@ class GlobalSettingsManager:
         settings["current_account_id"] = account_id
         self.save_settings(settings)
 
+    def get_enable_daily_tasks(self):
+        """Return whether Daily Tasks are enabled."""
+        return bool(self.get_settings().get("enable_daily_tasks", True))
+
+    def set_enable_daily_tasks(self, enabled):
+        """Persist whether Daily Tasks are enabled."""
+        settings = self.settings_for_update()
+        settings["enable_daily_tasks"] = bool(enabled)
+        self.save_settings(settings)
+
+    def get_enable_visual_search(self):
+        """Return whether Visual Search is enabled."""
+        return bool(self.get_settings().get("enable_visual_search", True))
+
+    def set_enable_visual_search(self, enabled):
+        """Persist whether Visual Search is enabled."""
+        settings = self.settings_for_update()
+        settings["enable_visual_search"] = bool(enabled)
+        self.save_settings(settings)
+
     def get_force_tasks(self):
         """Return the force flags for the daily tasks and the visual search."""
         settings = self.get_settings()
@@ -282,6 +307,16 @@ class GlobalSettingsManager:
         settings = self.settings_for_update()
         settings["force_daily_tasks"] = bool(force_daily_tasks)
         settings["force_visual_search"] = bool(force_visual_search)
+        self.save_settings(settings)
+
+    def get_daily_first(self):
+        """Return whether the Daily Set runs before the search queries."""
+        return bool(self.get_settings().get("daily_first", False))
+
+    def set_daily_first(self, enabled):
+        """Persist whether the Daily Set runs before the search queries."""
+        settings = self.settings_for_update()
+        settings["daily_first"] = bool(enabled)
         self.save_settings(settings)
 
     def get_queries_pc(self):

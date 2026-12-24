@@ -224,7 +224,7 @@ class ApiProfileTests(unittest.TestCase):
             if value:
                 patcher = mock.patch.object(target, value, _Meta)
             else:
-                patcher = mock.patch(target, lambda queries: list(queries))
+                patcher = mock.patch(target, lambda queries, logger=None: list(queries))
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -237,6 +237,8 @@ class ApiProfileTests(unittest.TestCase):
         api.global_settings = _Settings(llm_on)
         api.search_engine = _Engine()
         api.history = _History()
+        api._query_pool = []
+        api._query_pool_key = None
         return api
 
     def test_each_account_gets_its_own_profile_and_keeps_it(self):

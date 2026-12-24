@@ -17,7 +17,7 @@
         <img class="brand-mark" src="assets/chibi-avatar.png" alt="AutoRewarder mascot" width="62" height="62">
         <div class="brand-text">
           <h1>AutoRewarder</h1>
-          <span class="brand-sub">Microsoft Rewards · v4.4.2</span>
+          <span class="brand-sub">Microsoft Rewards · v4.5.1</span>
         </div>
       </div>
 
@@ -252,7 +252,37 @@
 
         <section class="settings-group">
           <div class="settings-group-title">Daily tasks</div>
-          <p class="settings-group-hint">Run a task again when its local status says it is already complete for today.</p>
+          <p class="settings-group-hint">Choose which Rewards tasks run, and when. The Force options run a task again when its local status says it is already complete for today.</p>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label">Enable daily tasks</div>
+              <div class="settings-row-hint">Allow the Daily Set and More Activities to run.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="enableDailyTasksToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label">Enable visual search</div>
+              <div class="settings-row-hint">Allow the visual search to run, with or without daily tasks.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="enableVisualSearchToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label">Daily Set first</div>
+              <div class="settings-row-hint">Run the Daily Set and More Activities before the PC searches instead of after.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="dailyFirstToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
           <div class="settings-row">
             <label class="settings-row-text" for="forceDailyToggle">
               <div class="settings-row-label">Force daily tasks</div>

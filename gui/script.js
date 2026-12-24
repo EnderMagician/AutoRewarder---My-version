@@ -1123,12 +1123,15 @@ function open_settings_modal() {
     pywebview.api.get_launch_on_startup(),
     pywebview.api.get_close_to_tray(),
     pywebview.api.get_llm_config(),
+    pywebview.api.get_enable_daily_tasks(),
+    pywebview.api.get_enable_visual_search(),
     pywebview.api.get_force_tasks(),
+    pywebview.api.get_daily_first(),
     pywebview.api.get_manual_search_delay(),
     pywebview.api.get_batch_pacing(),
     pywebview.api.get_search_profiles(),
     pywebview.api.get_behavior_options(),
-  ]).then(([schedules, startup, closeToTray, llmConfig, forceTasks, searchDelay, batchPacing, profiles, behavior]) => {
+  ]).then(([schedules, startup, closeToTray, llmConfig, enableDailyTasks, enableVisualSearch, forceTasks, dailyFirst, searchDelay, batchPacing, profiles, behavior]) => {
     searchProfilesCache = Array.isArray(profiles) ? profiles : [];
     render_schedule_cards(schedules || []);
 
@@ -1152,6 +1155,12 @@ function open_settings_modal() {
     if (trayToggle) {
       trayToggle.checked = closeToTray !== false;
     }
+
+    // Task enable toggles.
+    const enableDailyTasksToggle = document.getElementById('enableDailyTasksToggle');
+    const enableVisualSearchToggle = document.getElementById('enableVisualSearchToggle');
+    if (enableDailyTasksToggle) enableDailyTasksToggle.checked = Boolean(enableDailyTasks);
+    if (enableVisualSearchToggle) enableVisualSearchToggle.checked = Boolean(enableVisualSearch);
 
     // Force toggles — default to off if the API failed.
     const force = forceTasks || {};
@@ -1177,6 +1186,10 @@ function open_settings_modal() {
 
     // Run all accounts pacing — fall back to the backend defaults.
     load_batch_pacing_fields(batchPacing || {});
+
+    // Daily Set ordering — default to searches-first if the API failed.
+    const dailyFirstToggle = document.getElementById('dailyFirstToggle');
+    if (dailyFirstToggle) dailyFirstToggle.checked = Boolean(dailyFirst);
 
     // LLM search-term generation.
     const cfg = llmConfig || {};
@@ -1715,8 +1728,24 @@ async function save_settings() {
       show_toast('Could not save the search interests for an account.', 'error');
     }
 
+    // Persist the enable/disable toggles for Daily Tasks and Visual Search.
+    const enableDailyTasksEl = document.getElementById('enableDailyTasksToggle');
+    const enableVisualSearchEl = document.getElementById('enableVisualSearchToggle');
+
+    await pywebview.api.set_enable_daily_tasks(
+      Boolean(enableDailyTasksEl && enableDailyTasksEl.checked)
+    );
+
+    await pywebview.api.set_enable_visual_search(
+      Boolean(enableVisualSearchEl && enableVisualSearchEl.checked)
+    );
+
     // Persist the force toggles (independent of the schedule slicing).
     await save_force_task_controls();
+
+    // Persist the Daily Set ordering (independent of the schedule slicing).
+    const dailyFirstEl = document.getElementById('dailyFirstToggle');
+    await pywebview.api.set_daily_first(Boolean(dailyFirstEl && dailyFirstEl.checked));
 
     // Persist LLM search-term config (independent of the schedule slicing).
     await pywebview.api.set_llm_config(
