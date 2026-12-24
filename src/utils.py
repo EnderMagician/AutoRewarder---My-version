@@ -2,6 +2,7 @@
 
 import time
 import random
+import re
 import requests
 
 from .config import CURRENT_VERSION, REPO
@@ -176,6 +177,14 @@ def humanize_queries(queries, logger=None):
     return humanized_queries
 
 
+def _version_key(version):
+    """Turn "v4.5.1" into (4, 5, 1) so versions compare by number."""
+    parts = [int(n) for n in re.findall(r"\d+", version)]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
 def check_for_updates(logger=None):
     """
     Check GitHub API for the latest release and compare it to the current version.
@@ -197,7 +206,7 @@ def check_for_updates(logger=None):
         if response.status_code == 200:
             latest = response.json().get("tag_name")
             if latest:
-                return latest != CURRENT_VERSION, latest
+                return _version_key(latest) > _version_key(CURRENT_VERSION), latest
         elif response.status_code == 429:
             if logger:
                 logger("[WARNING] GitHub API rate limit reached (429).")
