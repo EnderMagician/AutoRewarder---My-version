@@ -480,8 +480,12 @@ body {
   color: var(--danger);
 }
 
+/* A long detail gives way before its label does. */
 .log-result {
-  display: inline;
+  flex: 0 100 auto;
+  min-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted);
   margin-left: 4px;
 }

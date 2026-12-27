@@ -39,6 +39,26 @@ class FixRound4GuiTests(GuiTestCase):
             ["77", "5", "Browser hidden", True], self.driver.execute_script(read)
         )
 
+    def test_long_log_detail_does_not_hide_its_label(self):
+        load_page(self.driver, "index.html")
+        long_text = "Alex (PC 32, Mobile 21), " * 8
+        widths = self.driver.execute_script(
+            """
+            return arguments[0].map(message => {
+              update_log(message);
+              const line = document.getElementById('log_area').lastElementChild;
+              const [label, detail] = ['.log-message', '.log-result']
+                .map(name => line.querySelector(name));
+              return [label.clientWidth, label.scrollWidth, detail.clientWidth];
+            });
+            """,
+            [f"Batch plan: {long_text}", f"{long_text}: failed"],
+        )
+        (label, label_text, detail), (_, _, short_detail) = widths
+        self.assertGreaterEqual(label, label_text - 6, "label is cut")
+        self.assertGreater(detail, 100)
+        self.assertGreater(short_detail, 20, "detail is squeezed out")
+
     def test_position_is_visible_in_every_size_and_name_shown_once(self):
         cases = (
             ("running", "Grandmother at home", "11 of 12", "Running Grandmother"),
