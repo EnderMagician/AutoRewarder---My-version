@@ -520,6 +520,6 @@ A: AutoRewarder officially supports Windows (installer and portable) and Linux (
 
 **Last Updated**: December 2026
 
-**Version**: 4.6.0
+**Version**: 4.6.1
 
 Enjoy using AutoRewarder! 🎉
