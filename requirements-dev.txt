@@ -9,3 +9,4 @@ flake8==7.3.0
 mypy==1.9.0
 types-requests
 pyinstaller
+pytest==9.2.0
