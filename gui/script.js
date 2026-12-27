@@ -17,6 +17,465 @@ let balanceFetching = false;
 let batchRunning = false;
 let coffeeBreakTimer = null;
 let coffeeBreakHideTimer = null;
+let coffeeBreakActive = false;
+let sceneInstance = null;
+let currentPage = 0;
+let accountRunStates = {}; // { [accountId]: { state: 'ready'|'running'|'done'|'failed', progress: number|null, reason?: string } }
+function local_iso_date(d) {
+  const dt = d || new Date();
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const day = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function check_date_rollover(d) {
+  const today = local_iso_date(d);
+  if (today !== _lastKnownDate) {
+    _lastKnownDate = today;
+    for (const id of Object.keys(accountRunStates)) {
+      if (accountRunStates[id] && accountRunStates[id].state === 'done') {
+        delete accountRunStates[id];
+      }
+    }
+    refresh_account_ui();
+    return true;
+  }
+  return false;
+}
+
+let _lastKnownDate = local_iso_date();
+let activeRunMode = null; // null | 'one' | 'all'
+let currentSettingsSection = 0;
+
+const REASON_TEXT = {
+  account_unreadable: 'account data unreadable',
+  browser_crashed: 'Microsoft Edge stopped working',
+  browser_restart_failed: 'could not restart browser',
+  busy: 'another run is active',
+  daily_tasks_failed: 'Daily tasks failed',
+  daily_tasks_unavailable: 'Daily tasks unavailable',
+  driver_start_failed: 'could not open Microsoft Edge',
+  marker_not_saved: 'completion marker not saved',
+  mobile_search_incomplete: 'some Mobile searches did not finish',
+  no_account: 'no account selected',
+  no_internet: 'no internet connection',
+  no_queries: 'no search terms available',
+  pc_search_incomplete: 'some PC searches did not finish',
+  phase_failed: 'a search phase failed',
+  plan_failed: 'could not plan searches',
+  retry_incomplete: 'retry did not finish',
+  schedule_incomplete: 'scheduled run did not finish',
+  search_incomplete: 'some searches did not finish',
+  settings_unreadable: 'settings file could not be read',
+  setup_failed: 'setup failed',
+  setup_needed: 'first setup required',
+  setup_required: 'first setup required',
+  stopped: 'stopped by user',
+  tasks_disabled: 'Daily tasks and visual search are disabled',
+  visual_search_failed: 'visual search failed',
+};
+
+function format_missing_reason(missing, error) {
+  if (error === 'account_unreadable') return REASON_TEXT.account_unreadable;
+  if (error === 'marker_not_saved') return REASON_TEXT.marker_not_saved;
+  if (missing === null) return (error && REASON_TEXT[error]) || 'could not plan searches';
+  if (missing && typeof missing === 'object') {
+    const parts = [];
+    if ((missing.pc || 0) > 0) parts.push(`${missing.pc} PC`);
+    if ((missing.mobile || 0) > 0) parts.push(`${missing.mobile} Mobile`);
+    if (missing.daily) parts.push('Daily tasks');
+    if (missing.visual) parts.push('visual search');
+    if (parts.length > 0) {
+      const cause = ['browser_crashed', 'no_internet'].includes(error) ? `, ${REASON_TEXT[error]}` : '';
+      return `${parts.join(', ')} missing${cause}`;
+    }
+  }
+  if (error && REASON_TEXT[error]) return REASON_TEXT[error];
+  return error ? String(error) : 'needs attention';
+}
+
+function get_account_failure_reason(acc) {
+  if (!acc) return '';
+  if (acc.unreadable) return 'account data unreadable';
+  const rt = accountRunStates[acc.id];
+  return (rt && rt.state === 'failed' && rt.reason) ? rt.reason : '';
+}
+
+function is_switch_on(el) {
+  if (!el) return false;
+  if (el.tagName === 'INPUT') return Boolean(el.checked);
+  return el.getAttribute('aria-checked') === 'true';
+}
+
+function set_switch_on(el, on) {
+  if (!el) return;
+  const val = Boolean(on);
+  if (el.tagName === 'INPUT') el.checked = val;
+  else el.setAttribute('aria-checked', String(val));
+}
+
+function get_account_visual_state(acc) {
+  if (!acc) return 'setup';
+  const rt = accountRunStates[acc.id];
+  if (rt && rt.state === 'running') return 'running';
+  if (rt && rt.state === 'failed') return 'failed';
+  if (acc.unreadable) return 'failed';
+  if (!acc.first_setup_done) return 'setup';
+  // Lasting green comes only from completed_today, never from the run state 'done'.
+  if (acc.completed_today) return 'done';
+  return 'ready';
+}
+
+function _account_state_label(vstate, acc) {
+  if (acc && acc.unreadable) return 'Needs attention: data unreadable';
+  if (vstate === 'setup') return 'Setup pending';
+  if (vstate === 'running') return 'Running';
+  if (vstate === 'failed') {
+    const reason = get_account_failure_reason(acc);
+    return reason ? `Needs attention: ${reason}` : 'Needs attention';
+  }
+  if (vstate === 'done') return 'Done today';
+  return 'Ready';
+}
+
+function sync_scene_state() {
+  if (!sceneInstance) return;
+  const sceneAccounts = accountsCache.map(acc => {
+    const rt = accountRunStates[acc.id];
+    const vstate = get_account_visual_state(acc);
+    return {
+      id: acc.id,
+      label: acc.label,
+      state: vstate,
+      progress: (rt && typeof rt.progress === 'number') ? rt.progress : null,
+    };
+  });
+  const totalPages = Math.max(1, Math.ceil(sceneAccounts.length / 8));
+  if (currentPage >= totalPages) currentPage = totalPages - 1;
+  if (currentPage < 0) currentPage = 0;
+
+  const dailyOnly = is_switch_on(document.getElementById('dailyOnlyToggle'));
+  const batchDaily = is_switch_on(document.getElementById('batchDailyTasksToggle'));
+  const browserVis = is_switch_on(document.getElementById('browser_visibility_btn'));
+
+  const runState = batchRunning ? 'all' : (singleRunActive ? (activeRunMode || 'one') : null);
+  sceneInstance.setState({
+    accounts: sceneAccounts,
+    page: currentPage,
+    selected: currentAccountId,
+    run: runState,
+    toggles: [dailyOnly, batchDaily, browserVis],
+    coffeeBreak: coffeeBreakActive,
+  });
+  render_pillars(sceneAccounts);
+}
+
+function _follow_active_page() {
+  const pageSize = (window.OuterIslandsScene && window.OuterIslandsScene.PAGE_SIZE) || 8;
+  let targetId = null;
+  for (const acc of accountsCache) {
+    const rt = accountRunStates[acc.id];
+    if (rt && rt.state === 'running') {
+      targetId = acc.id;
+      break;
+    }
+  }
+  if (!targetId) targetId = currentAccountId;
+  if (!targetId) {
+    currentPage = 0;
+    return;
+  }
+  const idx = accountsCache.findIndex(a => a.id === targetId);
+  if (idx >= 0) currentPage = Math.floor(idx / pageSize);
+}
+
+function render_pillars(sceneAccounts) {
+  const layer = document.getElementById('pillars_layer');
+  const prevBtn = document.getElementById('page_prev_btn');
+  const nextBtn = document.getElementById('page_next_btn');
+  const pageInd = document.getElementById('page_indicator');
+  if (!layer || !window.OuterIslandsScene) return;
+
+  const list = sceneAccounts || accountsCache.map(acc => ({
+    id: acc.id,
+    label: acc.label,
+    state: get_account_visual_state(acc),
+    progress: (accountRunStates[acc.id] && accountRunStates[acc.id].progress) || null,
+  }));
+
+  const layout = window.OuterIslandsScene.layoutPillars(list, currentPage);
+  currentPage = layout.page;
+
+  layer.replaceChildren();
+  const runActive = batchRunning || singleRunActive;
+  layout.items.forEach(p => {
+    const rawAcc = accountsCache.find(a => a.id === p.id);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isSel = p.id === currentAccountId;
+    btn.className =
+      'ac-pillar' +
+      (isSel ? ' selected' : '') +
+      (p.state === 'running' ? ' running' : '') +
+      (p.state === 'failed' ? ' failed' : '') +
+      (p.state === 'setup' ? ' setup' : '');
+    btn.style.left = (((p.x - p.g / 2) / 320) * 100) + '%';
+    btn.style.width = ((p.g / 320) * 100) + '%';
+    btn.setAttribute('aria-label', `${p.label} — ${_account_state_label(p.state, rawAcc)}`);
+    if (isSel) btn.setAttribute('aria-current', 'true');
+    btn.title = `${p.label} · ${_account_state_label(p.state, rawAcc)}`;
+    btn.disabled = runActive;
+
+    const span = document.createElement('span');
+    span.textContent = p.label;
+    btn.appendChild(span);
+
+    btn.addEventListener('click', () => {
+      if (batchRunning || singleRunActive || !rawAcc) return;
+      if (!rawAcc.first_setup_done && !rawAcc.unreadable) {
+        show_toast(`Opening browser to set up "${rawAcc.label}"…`, 'info', { duration: 6000 });
+        Promise.resolve()
+          .then(() => pywebview.api.rerun_setup(rawAcc.id))
+          .then(ok => {
+            if (!ok) show_toast('Setup could not be started.', 'error');
+          })
+          .catch(err => {
+            console.error('rerun_setup failed:', err);
+            show_toast('Setup could not be started.', 'error');
+          });
+        return;
+      }
+      if (rawAcc.id !== currentAccountId) {
+        Promise.resolve()
+          .then(() => pywebview.api.switch_account(rawAcc.id))
+          .then(ok => {
+            if (!ok) show_toast('Could not switch account. Is the bot running?', 'warning');
+          })
+          .catch(err => {
+            console.error('switch_account failed:', err);
+            show_toast('Could not switch account.', 'error');
+          });
+      }
+    });
+    layer.appendChild(btn);
+  });
+
+  const multiPage = layout.totalPages > 1;
+  if (prevBtn) {
+    prevBtn.hidden = !multiPage;
+    prevBtn.disabled = layout.page <= 0;
+  }
+  if (nextBtn) {
+    nextBtn.hidden = !multiPage;
+    nextBtn.disabled = layout.page >= layout.totalPages - 1;
+  }
+  if (pageInd) {
+    pageInd.hidden = !multiPage;
+    pageInd.textContent = `${layout.page + 1}/${layout.totalPages}`;
+  }
+
+  const portalWho = document.getElementById('portal_who');
+  const current = accountsCache.find(a => a.id === currentAccountId);
+  if (portalWho) {
+    portalWho.textContent = current
+      ? (current.first_setup_done ? current.label : `${current.label} (setup)`)
+      : 'No account';
+  }
+  const portalCnt = document.getElementById('portal_cnt');
+  if (portalCnt) {
+    const readyCount = accountsCache.filter(a => a.first_setup_done && !a.unreadable).length;
+    portalCnt.textContent = `${readyCount} ready · uses saved schedules`;
+  }
+}
+
+// A new run counts its own day; "failed" would still carry the last one.
+function forget_run_days() {
+  for (const state of Object.values(accountRunStates)) delete state.day;
+}
+
+function update_account_run_state(accountId, state, progress, reason) {
+  if (!accountId) return;
+  const norm = (state === 'run') ? 'running' : (state === 'fail' ? 'failed' : String(state || 'ready'));
+  const prev = accountRunStates[accountId];
+  const progVal = (typeof progress === 'number' && Number.isFinite(progress))
+    ? Math.max(0, Math.min(1, progress))
+    : null;
+
+  if (norm === 'running') {
+    // The day the account first started in this run, also before a retry, is the
+    // day the backend marks as done.
+    const day = (prev && prev.day) || local_iso_date();
+    accountRunStates[accountId] = { state: 'running', progress: progVal, day };
+    const pageSize = (window.OuterIslandsScene && window.OuterIslandsScene.PAGE_SIZE) || 8;
+    const idx = accountsCache.findIndex(a => a.id === accountId);
+    if (idx >= 0) currentPage = Math.floor(idx / pageSize);
+  } else if (norm === 'failed') {
+    const keptReason = (typeof reason === 'string' && reason.trim())
+      ? reason.trim()
+      : ((prev && prev.reason) || '');
+    accountRunStates[accountId] = {
+      state: 'failed', progress: null, reason: keptReason, day: prev && prev.day
+    };
+  } else if (norm === 'done') {
+    accountRunStates[accountId] = { state: 'done', progress: 1 };
+    // A number means the backend saved the day's marker; Daily tasks only sends
+    // null. The list itself is reloaded only when the next account starts.
+    const finished = accountsCache.find(a => a.id === accountId);
+    const startedToday = !prev || !prev.day || prev.day === local_iso_date();
+    if (finished && progVal !== null && startedToday) finished.completed_today = true;
+  } else if (norm === 'idle' || norm === 'ready') {
+    // Keep persistent 'failed' state and its reason until this account runs again.
+    if (!prev || prev.state !== 'failed') {
+      accountRunStates[accountId] = { state: norm === 'idle' ? 'ready' : norm, progress: null };
+    }
+  }
+  sync_scene_state();
+  const accountsModal = document.getElementById('accounts_modal');
+  if (accountsModal && !accountsModal.hidden && typeof render_accounts_section === 'function') {
+    render_accounts_section(accountsCache);
+  }
+}
+
+function draw_settings_backdrop(activeSec) {
+  const cv = document.getElementById('settings_bg');
+  if (!cv || !window.EndSprites) return;
+  const g = cv.getContext('2d');
+  const sec = Number.isFinite(activeSec) ? activeSec : currentSettingsSection;
+  window.EndSprites.drawWindowSky(g, 320, 400, 3);
+  window.EndSprites.drawGround(g, 320, 400, 16);
+  // Wide whole island centered behind Cancel and Save buttons.
+  window.EndSprites.island(g, 210, 350, 216, 34, 20);
+
+  // Full-height Chorus plant vine ported directly from mockups/windows-v1.html.
+  const P = ['#5c3b78', '#7e5599', '#9d74b3'];
+  for (let y = 56; y < 386; y++) {
+    window.EndSprites.R(
+      g,
+      P[window.EndSprites.hs(3, y) > 0.6 ? 2 : 1],
+      24 + Math.round(Math.sin(y * 0.035) * 3),
+      y,
+      4,
+      1
+    );
+  }
+  for (let i = 0; i < 6; i++) {
+    const y = 66 + i * 44;
+    const x = 24 + Math.round(Math.sin(y * 0.035) * 3);
+    const X = x + 15;
+    const on = i === sec;
+    window.EndSprites.R(g, P[1], x + 2, y, 14, 3);
+    const k = on
+      ? ['#fff6c9', '#ff9fe0', '#a970ff']
+      : ['#f3dcff', '#c9a4dc', '#7e5599'];
+    const r = on ? 7 : 5;
+    window.EndSprites.R(g, k[2], X - r, y - r + 2, r * 2 + 1, r * 2 - 3);
+    window.EndSprites.R(g, k[2], X - r + 2, y - r, r * 2 - 3, r * 2 + 1);
+    window.EndSprites.R(g, k[1], X - r + 2, y - r + 2, r * 2 - 3, r * 2 - 3);
+    window.EndSprites.R(g, k[0], X - 1, y - 1, 3, 3);
+  }
+  // Dragon sits near bottom of the vine (exact windows-v1.html position).
+  window.EndSprites.putDragon(g, sec % 2 ? 4 : 3, 34, 346, 1, false, 1);
+}
+
+function show_settings_section(secIdx) {
+  const idx = Math.max(0, Math.min(5, secIdx | 0));
+  currentSettingsSection = idx;
+  document.querySelectorAll('#settings_nav button[data-sec]').forEach(btn => {
+    const active = Number(btn.dataset.sec) === idx;
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('#settings_body .set-sec').forEach(sec => {
+    sec.hidden = Number(sec.dataset.sec) !== idx;
+  });
+  const body = document.getElementById('settings_body');
+  if (body) body.scrollTop = 0;
+  draw_settings_backdrop(idx);
+}
+
+function sync_settings_eyes() {
+  if (!window.EndSprites) return;
+  document.querySelectorAll('#settings_modal .eye-chk').forEach(wrap => {
+    const input = wrap.querySelector('input[type="checkbox"]');
+    const cv = wrap.querySelector('canvas');
+    if (!input || !cv) return;
+    window.EndSprites.drawEyeSprite(cv.getContext('2d'), Boolean(input.checked), { cx: 7, cy: 7, scale: 1 });
+  });
+}
+
+function apply_slab_textures() {
+  if (!window.EndSprites || !window.EndSprites.makeSlabDataUrl) return;
+  const btnWide = window.EndSprites.makeSlabDataUrl(96, 19);
+  const btnStd = window.EndSprites.makeSlabDataUrl(76, 19);
+  document.querySelectorAll('.slab-btn').forEach(b => {
+    b.style.backgroundImage = b.id === 'addAccountBtn' || b.id === 'settingsSave' ? btnWide : btnStd;
+  });
+  const inNum = window.EndSprites.makeSlabDataUrl(56, 17);
+  const inTxt = window.EndSprites.makeSlabDataUrl(160, 17);
+  document.querySelectorAll('#settings_modal .pixel-input, #settings_modal .pixel-select, #settings_modal .schedule-card-body input, #settings_modal .schedule-card-body select, #app_modal .pixel-input').forEach(el => {
+    const isNum = el.classList.contains('num-px') || el.type === 'number';
+    el.style.backgroundImage = isNum ? inNum : inTxt;
+  });
+}
+
+function _make_account_gem(acc) {
+  const cv = document.createElement('canvas');
+  cv.className = 'sched-gem';
+  cv.width = 13;
+  cv.height = 15;
+  cv.setAttribute('aria-hidden', 'true');
+  if (window.EndSprites) {
+    const vstate = get_account_visual_state(acc);
+    const [A, D] = window.EndSprites.GL[vstate] || window.EndSprites.GL.ready;
+    window.EndSprites.drawGem(cv.getContext('2d'), 6, 7, A, D, 6);
+  }
+  return cv;
+}
+
+function _make_eye_checkbox(inputClass, checked, ariaLabel, title) {
+  const wrap = document.createElement('label');
+  wrap.className = 'eye-chk';
+  if (title) wrap.title = title;
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = inputClass;
+  input.checked = Boolean(checked);
+  if (ariaLabel) input.setAttribute('aria-label', ariaLabel);
+  const cv = document.createElement('canvas');
+  cv.width = 15;
+  cv.height = 15;
+  cv.setAttribute('aria-hidden', 'true');
+  wrap.appendChild(input);
+  wrap.appendChild(cv);
+  return { wrap, input, cv };
+}
+
+function _init_scene() {
+  const cv = document.getElementById('scene_canvas');
+  const hcv = document.getElementById('header_dragon');
+  if (cv && window.OuterIslandsScene) {
+    sceneInstance = window.OuterIslandsScene.createScene(cv, hcv);
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    sceneInstance.setState({
+      reducedMotion: Boolean(reduced),
+      accounts: [],
+      page: 0,
+      selected: currentAccountId,
+      run: null,
+      toggles: [
+        is_switch_on(document.getElementById('dailyOnlyToggle')),
+        is_switch_on(document.getElementById('batchDailyTasksToggle')),
+        is_switch_on(document.getElementById('browser_visibility_btn')),
+      ],
+      coffeeBreak: false,
+    });
+  }
+  const emptyDragon = document.getElementById('empty_dragon');
+  if (emptyDragon && window.EndSprites) {
+    window.EndSprites.putDragon(emptyDragon.getContext('2d'), 4, 0, 0, 0, false, 1);
+  }
+}
 
 // =========================================================================
 // Toasts
@@ -31,7 +490,7 @@ const TOAST_ICONS = {
 
 function show_toast(message, type, opts) {
   const kind = TOAST_ICONS[type] ? type : 'info';
-  const duration = (opts && opts.duration) || (kind === 'error' ? 5000 : 3500);
+  const duration = (opts && opts.duration !== undefined) ? opts.duration : (kind === 'error' ? 5000 : 3500);
 
   const container = document.getElementById('toast_container');
   if (!container) return;
@@ -94,9 +553,10 @@ function open_modal(opts) {
   confirmBtn.textContent = opts.confirmLabel || 'OK';
   cancelBtn.textContent = opts.cancelLabel || 'Cancel';
   cancelBtn.hidden = Boolean(opts.hideCancel);
-  confirmBtn.className = 'btn-primary' + (opts.danger ? ' danger' : '');
+  confirmBtn.className = 'slab-btn go' + (opts.danger ? ' danger' : '');
 
   backdrop.hidden = false;
+  apply_slab_textures();
   setTimeout(() => (withInput ? input : confirmBtn).focus(), 30);
 
   return new Promise((resolve) => { _modalResolve = resolve; });
@@ -132,41 +592,6 @@ function confirm_modal(title, message, opts) {
     danger: Boolean(opts && opts.danger),
   });
 }
-
-// =========================================================================
-// Avatars
-// =========================================================================
-
-const AVATAR_PALETTE = [
-  '#5b8eff', '#e879a0', '#f59e0b', '#34d399',
-  '#a78bfa', '#fbbf24', '#fb7185', '#22d3ee',
-];
-
-function avatar_color(id) {
-  if (!id) return AVATAR_PALETTE[0];
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return AVATAR_PALETTE[Math.abs(h) % AVATAR_PALETTE.length];
-}
-
-function avatar_initials(label) {
-  const s = (label || '?').trim();
-  if (!s) return '?';
-  const parts = s.split(/\s+/).filter(Boolean);
-  if (parts.length === 1) return parts[0].slice(0, 2);
-  return (parts[0][0] + parts[parts.length - 1][0]);
-}
-
-function make_avatar(account, size) {
-  const el = document.createElement('span');
-  el.className = 'avatar' + (size ? ' avatar-' + size : '');
-  el.style.backgroundColor = avatar_color(account ? account.id : '');
-  el.textContent = account ? avatar_initials(account.label) : '?';
-  return el;
-}
-
-// Backwards compat alias.
-function create_avatar(account, size) { return make_avatar(account, size); }
 
 // =========================================================================
 // Activity log
@@ -210,11 +635,13 @@ function clear_coffee_break() {
   if (coffeeBreakHideTimer) window.clearTimeout(coffeeBreakHideTimer);
   coffeeBreakTimer = null;
   coffeeBreakHideTimer = null;
+  coffeeBreakActive = false;
 
   const indicator = document.getElementById('coffee_break_indicator');
   const divider = document.getElementById('coffee_break_divider');
   if (indicator) indicator.hidden = true;
   if (divider) divider.hidden = true;
+  sync_scene_state();
 }
 
 function format_countdown(seconds) {
@@ -248,6 +675,8 @@ function start_coffee_break(seconds, label) {
 
   indicator.hidden = false;
   divider.hidden = false;
+  coffeeBreakActive = true;
+  sync_scene_state();
   const startedAt = performance.now();
   const render = function () {
     const elapsed = Math.min((performance.now() - startedAt) / 1000, duration);
@@ -255,7 +684,9 @@ function start_coffee_break(seconds, label) {
     const remaining = Math.max(0, Math.ceil(duration - elapsed));
     progress.style.transform = `scaleX(${percent / 100})`;
     track.setAttribute('aria-valuenow', String(percent));
-    text.textContent = remaining > 0 ? `${format_countdown(remaining)} remaining` : 'Resuming…';
+    // Shares the line with the batch progress and its own "left" time.
+    const suffix = batchRunning ? '' : ' remaining';
+    text.textContent = remaining > 0 ? format_countdown(remaining) + suffix : 'Resuming…';
 
     if (remaining <= 0) {
       window.clearInterval(coffeeBreakTimer);
@@ -323,6 +754,24 @@ function _new_log_line(message) {
   return line;
 }
 
+const MAX_LOG_LINES = 500;
+let singleRunActive = false;
+let _settingsLoadSeq = 0;
+let _settingsLoaded = false;
+let _initialSchedulesById = {};
+let _lastFocusBeforeModal = null;
+
+function _append_log_node(logDiv, node) {
+  const wasAtBottom = (logDiv.scrollHeight - logDiv.scrollTop - logDiv.clientHeight) < 24;
+  logDiv.appendChild(node);
+  while (logDiv.children.length > MAX_LOG_LINES) {
+    logDiv.removeChild(logDiv.firstElementChild);
+  }
+  if (wasAtBottom) {
+    logDiv.scrollTop = logDiv.scrollHeight;
+  }
+}
+
 function update_log(message) {
   const logDiv = document.getElementById('log_area');
   if (!logDiv) return;
@@ -332,10 +781,9 @@ function update_log(message) {
   String(message).split(/\r?\n/).forEach(function (entry) {
     if (entry) {
       update_coffee_break(entry);
-      logDiv.appendChild(_new_log_line(entry));
+      _append_log_node(logDiv, _new_log_line(entry));
     }
   });
-  logDiv.scrollTop = logDiv.scrollHeight;
 }
 
 /**
@@ -363,15 +811,7 @@ function update_log_link(text, linkLabel, url) {
   });
   copy.appendChild(a);
 
-  logDiv.appendChild(line);
-  logDiv.scrollTop = logDiv.scrollHeight;
-}
-
-const _loggedOnce = new Set();
-function update_log_once(message) {
-  if (_loggedOnce.has(message)) return;
-  _loggedOnce.add(message);
-  update_log(message);
+  _append_log_node(logDiv, line);
 }
 
 // =========================================================================
@@ -395,7 +835,7 @@ function start_bot() {
     return;
   }
 
-  const dailyOnly = Boolean(document.getElementById('dailyOnlyToggle')?.checked);
+  const dailyOnly = is_switch_on(document.getElementById('dailyOnlyToggle'));
 
   let pc = 0;
   let mobile = 0;
@@ -419,16 +859,22 @@ function start_bot() {
     }
   }
 
+  singleRunActive = true;
+  activeRunMode = 'one';
+  forget_run_days();
   const btn = document.getElementById('start_btn');
-  btn.disabled = true;
-  const label = btn.querySelector('.btn-label');
+  if (btn) btn.disabled = true;
+  const label = btn && btn.querySelector('.btn-label');
   if (label) label.textContent = 'Running…';
 
   const stopBtn = document.getElementById('stop_btn');
   if (stopBtn) stopBtn.disabled = false;
+  const batchBtn = document.getElementById('batch_run_btn');
+  if (batchBtn) batchBtn.disabled = true;
+  sync_scene_state();
 
   // Save the query counts to global settings before running.
-  if (!dailyOnly) {
+  if (!dailyOnly && window.pywebview && pywebview.api && pywebview.api.set_queries_counts) {
     pywebview.api.set_queries_counts(pc, mobile).then(ok => {
       if (!ok) console.error('Failed to save query counts (backend returned false).');
     }).catch(err => {
@@ -437,7 +883,24 @@ function start_bot() {
   }
 
   update_status_indicator('executing');
-  pywebview.api.main(pc, mobile, dailyOnly);
+  const runAccId = currentAccountId;
+  Promise.resolve()
+    .then(() => pywebview.api.main(pc, mobile, dailyOnly))
+    .then(result => {
+      if (!result) return;
+      if (result.error === 'busy') {
+        show_toast('Another AutoRewarder run is active.', 'warning');
+      } else if (!result.completed && !result.stopped && result.error) {
+        const reason = format_missing_reason(null, result.error);
+        if (runAccId) update_account_run_state(runAccId, 'failed', null, reason);
+        show_toast(`Run incomplete: ${reason}.`, 'warning', { duration: 0 });
+      }
+    })
+    .catch(err => {
+      console.error('main failed:', err);
+      show_toast('Could not start the run.', 'error');
+      enable_start_button();
+    });
 }
 
 function _has_ready_account() {
@@ -459,6 +922,7 @@ function get_control_state() {
     driverWarmingUp: driverWarmingUp,
     balanceFetching: balanceFetching,
     batchRunning: batchRunning,
+    singleRunActive: singleRunActive,
   });
 }
 
@@ -466,11 +930,13 @@ function set_batch_controls(running) {
   batchRunning = Boolean(running);
   const current = accountsCache.find(account => account.id === currentAccountId);
   const controls = get_control_state();
+  const runActive = batchRunning || singleRunActive;
 
   if (batchRunning) {
-    toggle_account_menu(false);
     close_accounts_modal();
     close_settings_modal();
+    const appModal = document.getElementById('app_modal');
+    if (appModal && !appModal.hidden) close_modal(null);
   }
 
   const startBtn = document.getElementById('start_btn');
@@ -482,33 +948,34 @@ function set_batch_controls(running) {
   if (batchBtn) {
     batchBtn.disabled = !controls.canRunAll;
     const label = batchBtn.querySelector('.batch-btn-label');
-    if (!batchRunning && label) label.textContent = 'Run all accounts';
+    if (!batchRunning && label) label.textContent = 'Run all';
   }
 
   const batchToggle = document.getElementById('batchDailyTasksToggle');
-  if (batchToggle) batchToggle.disabled = batchRunning;
+  if (batchToggle) batchToggle.disabled = runActive;
 
   const dailyOnlyToggle = document.getElementById('dailyOnlyToggle');
-  if (dailyOnlyToggle) dailyOnlyToggle.disabled = batchRunning;
+  if (dailyOnlyToggle) dailyOnlyToggle.disabled = runActive;
   const pcField = document.getElementById('count_pc');
   const mobileField = document.getElementById('count_mobile');
-  const dailyOnly = Boolean(dailyOnlyToggle && dailyOnlyToggle.checked);
-  if (pcField) pcField.disabled = batchRunning || dailyOnly;
-  if (mobileField) mobileField.disabled = batchRunning || dailyOnly;
+  const dailyOnly = is_switch_on(dailyOnlyToggle);
+  if (pcField) pcField.disabled = runActive || dailyOnly;
+  if (mobileField) mobileField.disabled = runActive || dailyOnly;
+  document.querySelectorAll('.ct-step').forEach(b => { b.disabled = runActive || dailyOnly; });
+  document.querySelectorAll('.ct-wrap, .scene-ct').forEach(w => { w.classList.toggle('dim', dailyOnly); });
 
-  const trigger = document.getElementById('account_trigger');
-  if (trigger) trigger.disabled = batchRunning || !current;
   const manageBtn = document.getElementById('manageBtn');
-  if (manageBtn) manageBtn.disabled = batchRunning;
+  if (manageBtn) manageBtn.disabled = runActive;
   const settingsBtn = document.getElementById('settingsBtn');
-  if (settingsBtn) settingsBtn.disabled = batchRunning;
+  if (settingsBtn) settingsBtn.disabled = runActive;
 
   const stopBtn = document.getElementById('stop_btn');
   if (stopBtn) {
-    stopBtn.disabled = !batchRunning;
+    stopBtn.disabled = !runActive;
     const stopLabel = stopBtn.querySelector('.stop-label');
-    if (!batchRunning && stopLabel) stopLabel.textContent = 'Stop';
+    if (!runActive && stopLabel) stopLabel.textContent = 'Stop';
   }
+  sync_scene_state();
 }
 
 function update_batch_run_ui(state, account, completed, total, skipped, waitSeconds) {
@@ -518,28 +985,36 @@ function update_batch_run_ui(state, account, completed, total, skipped, waitSeco
 
   const batchBtn = document.getElementById('batch_run_btn');
   const label = batchBtn && batchBtn.querySelector('.batch-btn-label');
-  if (label) label.textContent = 'Run all accounts';
+  if (label) label.textContent = 'Run all';
 
   const progress = document.getElementById('batch_progress');
   const progressText = document.getElementById('batch_progress_text');
   const accountName = document.getElementById('batch_account_name');
+  const statusText = document.getElementById('status_text');
   const runnableTotal = Number(total || 0);
   const skippedCount = Number(skipped || 0);
   if (running && account && runnableTotal > 0) {
-    const current = Math.min(Number(completed || 0) + 1, runnableTotal);
+    // The position comes first: a small window cuts the end of this text.
+    const pos = Math.min(Number(completed || 0) + 1, runnableTotal);
+    const isRetry = String(account).startsWith('Retrying ');
     if (progress) progress.hidden = false;
+    if (statusText) statusText.hidden = true;
     if (progressText) {
-      progressText.textContent =
-        `${current} of ${runnableTotal} remaining · ${skippedCount} skipped today`;
+      progressText.textContent = isRetry
+        ? `Retry ${pos} of ${runnableTotal}`
+        : `${pos} of ${runnableTotal}`;
     }
     if (accountName) {
-      accountName.textContent = waiting ? `Up next: ${account}` : `Running ${account}`;
+      const name = isRetry ? String(account).slice('Retrying '.length) : account;
+      accountName.textContent = (waiting ? `Up next: ${name}` : `Running ${name}`)
+        + (skippedCount > 0 ? ` · ${skippedCount} skipped today` : '');
     }
     if (waiting) start_coffee_break(waitSeconds, 'Next account');
   } else if (!running) {
     clear_coffee_break();
     clear_batch_eta();
     if (progress) progress.hidden = true;
+    if (statusText) statusText.hidden = false;
     if (accountName) accountName.textContent = 'Ready to start';
   }
 
@@ -603,8 +1078,11 @@ async function start_all_accounts() {
   }
 
   const toggle = document.getElementById('batchDailyTasksToggle');
-  const includeDailyTasks = Boolean(toggle && toggle.checked);
+  const includeDailyTasks = is_switch_on(toggle);
+  const prevBatchRunning = batchRunning;
+  const prevSingleRunning = singleRunActive;
   set_batch_controls(true);
+  if (!prevSingleRunning) forget_run_days();
   update_status_indicator('executing');
 
   try {
@@ -614,13 +1092,35 @@ async function start_all_accounts() {
 
     const count = (result.completed_account_ids || []).length;
     const skipped = (result.skipped_account_ids || []).length;
+    const failedAccounts = result.failed_accounts || [];
     const dailyTaskFailureAccounts = result.daily_task_failure_accounts || [];
+    if (result.status === 'busy') {
+      // Restore the exact pre-click state (leaves a running single run alone!).
+      batchRunning = prevBatchRunning;
+      singleRunActive = prevSingleRunning;
+      set_batch_controls(prevBatchRunning);
+      if (prevSingleRunning) update_status_indicator('executing');
+      else update_status_indicator();
+      show_toast('Another AutoRewarder run is active. Try again after it finishes.', 'warning');
+      return;
+    }
     if (result.status === 'completed') {
-      if (dailyTaskFailureAccounts.length) {
-        const labels = dailyTaskFailureAccounts.map((account) => account.label).join(', ');
+      if (failedAccounts.length > 0 || dailyTaskFailureAccounts.length > 0) {
+        const parts = [];
+        for (const f of failedAccounts) {
+          const reason = format_missing_reason(f.missing, f.error);
+          if (f.id) update_account_run_state(f.id, 'failed', null, reason);
+          parts.push(`${f.label || f.id} (${reason})`);
+        }
+        for (const d of dailyTaskFailureAccounts) {
+          const reason = format_missing_reason(d.missing, d.error || 'daily_tasks_failed');
+          if (d.id) update_account_run_state(d.id, 'failed', null, reason);
+          parts.push(`${d.label || d.id} (${reason})`);
+        }
         show_toast(
-          `Batch completed: ${count} account${count === 1 ? '' : 's'} run, ${skipped} skipped. Daily Tasks need attention for: ${labels}.`,
-          'warning'
+          `Batch finished: ${count} completed, ${skipped} skipped. Needs attention: ${parts.join(', ')}.`,
+          'warning',
+          { duration: 0 }
         );
       } else {
         show_toast(
@@ -629,20 +1129,25 @@ async function start_all_accounts() {
         );
       }
     } else if (result.status === 'stopped') {
+      for (const f of failedAccounts) {
+        if (f.id) update_account_run_state(f.id, 'failed', null, format_missing_reason(f.missing, f.error));
+      }
+      for (const d of dailyTaskFailureAccounts) {
+        if (d.id) update_account_run_state(d.id, 'failed', null, format_missing_reason(d.missing, d.error || 'daily_tasks_failed'));
+      }
       show_toast('Batch stopped. Completed accounts will be skipped on retry.', 'warning');
-    } else if (result.status === 'busy') {
-      show_toast('Another AutoRewarder run is active. Try again after it finishes.', 'warning');
     } else {
-      show_toast(
-        `Batch stopped at an account: ${result.error || 'unknown error'}.`,
-        'error'
-      );
+      // The only other answers: a file the whole batch needs stayed locked.
+      const file = result.error === 'settings_unreadable' ? 'your settings' : 'the account list';
+      show_toast(`Could not read ${file}, so nothing was run. Try again in a moment.`, 'error');
     }
   } catch (err) {
     console.error('run_all_accounts failed:', err);
     show_toast('Could not start the multi-account run.', 'error');
-    set_batch_controls(false);
-    update_status_indicator();
+    batchRunning = prevBatchRunning;
+    singleRunActive = prevSingleRunning;
+    set_batch_controls(prevBatchRunning);
+    update_status_indicator(prevSingleRunning ? 'executing' : undefined);
   }
 }
 
@@ -651,24 +1156,52 @@ function _sync_daily_only_ui() {
   const pcField = document.getElementById('count_pc');
   const mobileField = document.getElementById('count_mobile');
   if (!toggle) return;
-  const searchesDisabled = toggle.checked || batchRunning;
+  const dailyOnly = is_switch_on(toggle);
+  const searchesDisabled = dailyOnly || batchRunning || singleRunActive;
   if (pcField) pcField.disabled = searchesDisabled;
   if (mobileField) mobileField.disabled = searchesDisabled;
+  document.querySelectorAll('.ct-step').forEach(b => { b.disabled = searchesDisabled; });
+  document.querySelectorAll('.scene-ct').forEach(w => { w.classList.toggle('dim', dailyOnly); });
+  sync_scene_state();
+}
+
+function _clamp_count_field(field) {
+  if (!field) return;
+  const max = parseInt(field.max || (field.id === 'count_mobile' ? '99' : '130'), 10);
+  const raw = field.value.trim();
+  if (raw === '') return;
+  const num = parseInt(raw, 10);
+  if (isNaN(num)) { field.value = '0'; return; }
+  if (num < 0) field.value = '0';
+  else if (num > max) field.value = String(max);
 }
 
 document.addEventListener('DOMContentLoaded', function () {
+  _init_scene();
+
   const toggle = document.getElementById('dailyOnlyToggle');
-  if (toggle) toggle.addEventListener('change', _sync_daily_only_ui);
+  if (toggle) {
+    if (toggle.tagName === 'INPUT') {
+      toggle.addEventListener('change', _sync_daily_only_ui);
+    } else {
+      toggle.addEventListener('click', () => {
+        if (toggle.disabled) return;
+        set_switch_on(toggle, !is_switch_on(toggle));
+        _sync_daily_only_ui();
+      });
+    }
+  }
   _sync_daily_only_ui();
 
-  // Auto-save query counts when they change (on blur).
+  // Auto-save query counts when they change (on blur / step).
   const pcField = document.getElementById('count_pc');
   const mobileField = document.getElementById('count_mobile');
   const save_counts = () => {
+    if (!window.pywebview || !pywebview.api || typeof pywebview.api.set_queries_counts !== 'function') return;
     if (pcField && mobileField) {
       const pc = parseInt(pcField.value, 10);
       const mobile = parseInt(mobileField.value, 10);
-      if (!isNaN(pc) && !isNaN(mobile) && pc >= 0 && pc <= 130 && mobile >= 0 && mobile <= 99) {
+      if (!isNaN(pc) && !isNaN(mobile) && pc >= 0 && pc <= 130 && mobile >= 0 && mobile <= 99 && (pc + mobile > 0)) {
         pywebview.api.set_queries_counts(pc, mobile).then(ok => {
           if (!ok) console.error('Failed to auto-save query counts (backend returned false).');
         }).catch(err => {
@@ -677,29 +1210,131 @@ document.addEventListener('DOMContentLoaded', function () {
       }
     }
   };
-  if (pcField) pcField.addEventListener('blur', save_counts);
-  if (mobileField) mobileField.addEventListener('blur', save_counts);
+  [pcField, mobileField].forEach(f => {
+    if (!f) return;
+    f.addEventListener('input', () => _clamp_count_field(f));
+    f.addEventListener('blur', () => {
+      _clamp_count_field(f);
+      save_counts();
+    });
+  });
+
+  document.querySelectorAll('.ct-step').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const target = document.getElementById(btn.dataset.target);
+      if (!target || target.disabled) return;
+      const delta = parseInt(btn.dataset.delta || '0', 10);
+      const max = parseInt(target.max || (target.id === 'count_mobile' ? '99' : '130'), 10);
+      const cur = parseInt(target.value, 10);
+      const next = Math.max(0, Math.min(max, (isNaN(cur) ? 0 : cur) + delta));
+      target.value = String(next);
+      save_counts();
+    });
+  });
 
   const batchToggle = document.getElementById('batchDailyTasksToggle');
   if (batchToggle) {
-    batchToggle.addEventListener('change', () => {
-      pywebview.api.set_batch_include_daily_tasks(Boolean(batchToggle.checked))
+    const onBatchToggle = (nextVal) => {
+      pywebview.api.set_batch_include_daily_tasks(Boolean(nextVal))
         .catch(err => console.error('Failed to save batch Daily tasks setting:', err));
+      sync_scene_state();
+    };
+    if (batchToggle.tagName === 'INPUT') {
+      batchToggle.addEventListener('change', () => onBatchToggle(batchToggle.checked));
+    } else {
+      batchToggle.addEventListener('click', () => {
+        if (batchToggle.disabled) return;
+        const nextVal = !is_switch_on(batchToggle);
+        set_switch_on(batchToggle, nextVal);
+        onBatchToggle(nextVal);
+      });
+    }
+  }
+
+  // Pagination arrow stones.
+  const prevBtn = document.getElementById('page_prev_btn');
+  const nextBtn = document.getElementById('page_next_btn');
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      if (currentPage > 0) {
+        currentPage -= 1;
+        sync_scene_state();
+      }
     });
   }
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      const pageSize = (window.OuterIslandsScene && window.OuterIslandsScene.PAGE_SIZE) || 8;
+      const maxPage = Math.max(0, Math.ceil(accountsCache.length / pageSize) - 1);
+      if (currentPage < maxPage) {
+        currentPage += 1;
+        sync_scene_state();
+      }
+    });
+  }
+
+  // Eye switches look toward pointer across the scene stage.
+  const stage = document.getElementById('scene_stage');
+  const sceneWin = document.getElementById('main_scene');
+  if (stage && sceneWin) {
+    stage.addEventListener('mousemove', e => {
+      if (!sceneInstance) return;
+      const rect = sceneWin.getBoundingClientRect();
+      if (!rect.width) return;
+      const ratio = (e.clientX - rect.left) / rect.width;
+      sceneInstance.setLookX(Math.round((ratio - 0.5) * 6));
+    });
+  }
+
+  // Chorus-plant 6-section Settings navigation (click + ArrowUp/ArrowDown).
+  const settingsNav = document.getElementById('settings_nav');
+  if (settingsNav) {
+    const tabs = Array.from(settingsNav.querySelectorAll('button[data-sec]'));
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => show_settings_section(Number(tab.dataset.sec)));
+      tab.addEventListener('keydown', e => {
+        const cur = tabs.indexOf(tab);
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const next = tabs[(cur + 1) % tabs.length];
+          show_settings_section(Number(next.dataset.sec));
+          next.focus();
+        } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const prev = tabs[(cur - 1 + tabs.length) % tabs.length];
+          show_settings_section(Number(prev.dataset.sec));
+          prev.focus();
+        }
+      });
+    });
+  }
+
+  // Keep Settings chibi eye canvases synced with their checkboxes & apply slab textures.
+  document.querySelectorAll('#settings_modal .eye-chk input[type="checkbox"]').forEach(chk => {
+    chk.addEventListener('change', sync_settings_eyes);
+  });
+  apply_slab_textures();
 });
 
 function enable_start_button() {
   clear_coffee_break();
+  const wasSingleRun = singleRunActive;
+  singleRunActive = false;
+  activeRunMode = null;
   if (batchRunning) {
     set_batch_controls(true);
     return;
   }
+  set_batch_controls(false);
   const btn = document.getElementById('start_btn');
-  const label = btn.querySelector('.btn-label');
+  const label = btn && btn.querySelector('.btn-label');
   if (label) label.textContent = 'Start run';
   const current = accountsCache.find(a => a.id === currentAccountId);
-  btn.disabled = !(current && current.first_setup_done) || driverWarmingUp || balanceFetching;
+  if (btn) btn.disabled = !(current && current.first_setup_done) || driverWarmingUp || balanceFetching;
+
+  const batchBtn = document.getElementById('batch_run_btn');
+  if (batchBtn) batchBtn.disabled = !get_control_state().canRunAll;
 
   // Stop button is meaningful only while a run is in progress.
   const stopBtn = document.getElementById('stop_btn');
@@ -709,18 +1344,33 @@ function enable_start_button() {
     if (stopLabel) stopLabel.textContent = 'Stop';
   }
   update_status_indicator();
+  if (wasSingleRun) refresh_account_ui();
 }
 
 function stop_bot() {
   if (!window.pywebview || !pywebview.api || !pywebview.api.stop) return;
   const stopBtn = document.getElementById('stop_btn');
-  if (stopBtn) {
-    stopBtn.disabled = true;
-    const stopLabel = stopBtn.querySelector('.stop-label');
-    if (stopLabel) stopLabel.textContent = 'Stopping…';
-  }
+  const stopLabel = stopBtn && stopBtn.querySelector('.stop-label');
+  const restoreStop = () => {
+    const active = batchRunning || singleRunActive;
+    if (stopBtn) stopBtn.disabled = !active;
+    if (stopLabel) stopLabel.textContent = 'Stop';
+  };
+  if (stopBtn) stopBtn.disabled = true;
+  if (stopLabel) stopLabel.textContent = 'Stopping…';
   clear_coffee_break();
-  pywebview.api.stop().catch(err => console.error('stop failed:', err));
+  Promise.resolve()
+    .then(() => pywebview.api.stop())
+    .then(ok => {
+      if (ok === false) {
+        enable_start_button();
+      }
+    })
+    .catch(err => {
+      console.error('stop failed:', err);
+      show_toast('Could not stop the run.', 'error');
+      restoreStop();
+    });
 }
 
 function update_status_indicator(forceState) {
@@ -768,9 +1418,10 @@ function show_history() {
 }
 
 function open_history_from_activity(event) {
-  // Update notices can embed a link in the log. Let that link keep its own
-  // destination instead of opening the History window as well.
+  // Update notices can embed a link in the log, and users may drag-select text.
   if (event && event.target && event.target.closest('a')) return;
+  const sel = window.getSelection && window.getSelection();
+  if (sel && String(sel).trim().length > 0) return;
   show_history();
 }
 
@@ -809,7 +1460,7 @@ function set_stats_loading(on) {
   if (!btn) return;
   const label = btn.querySelector('.btn-label');
   const txt = label ? label.textContent : '';
-  if (txt === 'Running…') return;  // a run owns the button; leave it alone
+  if (batchRunning || singleRunActive || txt === 'Running…') return;  // a run owns the button; leave it alone
   if (balanceFetching) {
     btn.disabled = true;
     if (label) label.textContent = 'Loading…';
@@ -867,160 +1518,25 @@ function set_browser_visibility_ui(hidden) {
   const label = document.getElementById('browser_visibility_label');
   const hint = document.getElementById('browser_visibility_hint');
   if (!button) return;
+  const visible = !Boolean(hidden);
   button.classList.toggle('is-hidden', Boolean(hidden));
-  button.setAttribute('aria-pressed', String(Boolean(hidden)));
-  button.setAttribute('aria-label', hidden ? 'Browser hidden' : 'Browser visible');
-  button.title = hidden ? 'Browser hidden' : 'Browser visible';
-  if (label) label.textContent = hidden ? 'Browser hidden' : 'Browser visible';
-  if (hint) hint.textContent = hidden ? 'Click to show it during runs' : 'Click to hide it during runs';
+  set_switch_on(button, visible);
+  button.setAttribute('aria-label', visible ? 'Browser visible' : 'Browser hidden');
+  button.title = visible ? 'Browser visible' : 'Browser hidden';
+  if (label) label.textContent = visible ? 'Browser visible' : 'Browser hidden';
+  if (hint) hint.textContent = visible ? 'Close eye to hide during runs' : 'Open eye to watch runs';
+  sync_scene_state();
 }
 
 function toggle_browser_visibility() {
   const button = document.getElementById('browser_visibility_btn');
   if (!button || button.disabled) return;
-  const hidden = button.getAttribute('aria-pressed') !== 'true';
+  const hidden = is_switch_on(button);
   set_browser_visibility_ui(hidden);
   pywebview.api.set_hide_browser(hidden).catch(err => {
     console.error('Failed to save browser visibility:', err);
     set_browser_visibility_ui(!hidden);
   });
-}
-
-// =========================================================================
-// Custom account dropdown
-// =========================================================================
-
-function toggle_account_menu(force) {
-  const trigger = document.getElementById('account_trigger');
-  const menu = document.getElementById('account_menu');
-  if (!trigger || !menu) return;
-
-  const shouldOpen = force === undefined ? menu.hidden : force;
-  menu.hidden = !shouldOpen;
-  trigger.setAttribute('aria-expanded', String(shouldOpen));
-}
-
-function render_account_menu() {
-  const menu = document.getElementById('account_menu');
-  if (!menu) return;
-
-  menu.innerHTML = '';
-
-  if (accountsCache.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'accounts-empty';
-    empty.textContent = 'No accounts yet';
-    menu.appendChild(empty);
-  } else {
-    for (const acc of accountsCache) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'account-option' + (acc.is_current ? ' current' : '');
-      btn.setAttribute('role', 'option');
-
-      btn.appendChild(make_avatar(acc));
-
-      const info = document.createElement('span');
-      info.className = 'account-option-info';
-      const name = document.createElement('span');
-      name.className = 'account-option-name';
-      name.textContent = acc.label;
-      const meta = document.createElement('span');
-      meta.className = 'account-option-meta';
-      meta.textContent = acc.first_setup_done ? 'Ready' : 'Setup pending';
-      info.appendChild(name);
-      info.appendChild(meta);
-      btn.appendChild(info);
-
-      const check = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      check.setAttribute('class', 'account-option-check');
-      check.setAttribute('width', '14');
-      check.setAttribute('height', '14');
-      check.setAttribute('viewBox', '0 0 24 24');
-      check.setAttribute('fill', 'none');
-      check.setAttribute('stroke', 'currentColor');
-      check.setAttribute('stroke-width', '2.5');
-      check.setAttribute('stroke-linecap', 'round');
-      check.setAttribute('stroke-linejoin', 'round');
-      check.innerHTML = '<polyline points="20 6 9 17 4 12"></polyline>';
-      btn.appendChild(check);
-      btn.disabled = batchRunning;
-
-      btn.addEventListener('click', () => {
-        if (batchRunning) return;
-        toggle_account_menu(false);
-        if (acc.id !== currentAccountId) {
-          pywebview.api.switch_account(acc.id).then(ok => {
-            if (!ok) show_toast('Could not switch account. Is the bot running?', 'warning');
-          });
-        }
-      });
-
-      menu.appendChild(btn);
-    }
-  }
-
-  // Divider + actions.
-  if (accountsCache.length > 0) {
-    const divider = document.createElement('div');
-    divider.className = 'menu-divider';
-    menu.appendChild(divider);
-  }
-
-  const addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.className = 'menu-action';
-  addBtn.disabled = batchRunning;
-  addBtn.innerHTML =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
-    '<span>Add account</span>';
-  addBtn.addEventListener('click', () => {
-    if (batchRunning) return;
-    toggle_account_menu(false);
-    prompt_and_create_account();
-  });
-  menu.appendChild(addBtn);
-
-  if (accountsCache.length > 0) {
-    const manageBtn = document.createElement('button');
-    manageBtn.type = 'button';
-    manageBtn.className = 'menu-action';
-    manageBtn.disabled = batchRunning;
-    manageBtn.style.color = 'var(--text-muted)';
-    manageBtn.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' +
-      '<span>Manage accounts…</span>';
-    manageBtn.addEventListener('click', () => {
-      if (batchRunning) return;
-      toggle_account_menu(false);
-      open_accounts_modal();
-    });
-    menu.appendChild(manageBtn);
-  }
-}
-
-function render_account_trigger() {
-  const avatarEl = document.getElementById('current_avatar');
-  const labelEl = document.getElementById('current_label');
-  const metaEl = document.getElementById('current_meta');
-  const trigger = document.getElementById('account_trigger');
-  if (!avatarEl || !labelEl || !metaEl || !trigger) return;
-
-  const current = accountsCache.find(a => a.id === currentAccountId);
-
-  if (current) {
-    avatarEl.textContent = avatar_initials(current.label);
-    avatarEl.style.backgroundColor = avatar_color(current.id);
-    labelEl.textContent = current.label;
-    metaEl.textContent = current.first_setup_done ? 'Ready to run' : 'Setup pending';
-    trigger.disabled = batchRunning;
-  } else {
-    avatarEl.textContent = '+';
-    avatarEl.style.backgroundColor = 'var(--surface-3)';
-    labelEl.textContent = 'No account yet';
-    metaEl.textContent = accountsCache.length ? 'Select one below' : 'Add your first account';
-    trigger.disabled = batchRunning; // keep empty-state picker clickable otherwise
-  }
 }
 
 // =========================================================================
@@ -1040,46 +1556,89 @@ async function prompt_and_create_account() {
     { placeholder: defaultLabel, confirmLabel: 'Continue' }
   );
   if (label === null) return;
+  if (batchRunning) {
+    show_toast('Account changes are disabled while the batch is running.', 'warning');
+    return;
+  }
   const trimmed = String(label).trim() || defaultLabel;
 
   show_toast(`Opening browser for "${trimmed}". Log in, then close the window.`, 'info', { duration: 6000 });
 
-  pywebview.api.create_account(trimmed).then(result => {
-    if (!result || !result.ok) {
-      if (result && result.error === 'bot_running') {
-        show_toast('Cannot add an account while the bot is running.', 'warning');
-      } else if (result && result.error === 'setup_failed') {
-        show_toast('Setup cancelled — account not created.', 'warning');
+  Promise.resolve()
+    .then(() => pywebview.api.create_account(trimmed))
+    .then(result => {
+      if (!result || !result.ok) {
+        if (result && result.error === 'bot_running') {
+          show_toast('Cannot add an account while the bot is running.', 'warning');
+        } else if (result && result.error === 'setup_failed') {
+          show_toast('Setup cancelled — account not created.', 'warning');
+        } else if (result && result.error === 'settings_unreadable') {
+          show_toast('Could not read your settings, so no account was added. Try again in a moment.', 'error');
+        } else {
+          show_toast('Could not create account.', 'error');
+        }
       } else {
-        show_toast('Could not create account.', 'error');
+        show_toast(`Account "${result.label}" is ready.`, 'success');
       }
-    } else {
-      show_toast(`Account "${result.label}" is ready.`, 'success');
-    }
-    refresh_account_ui();
-  });
+      refresh_account_ui();
+    })
+    .catch(err => {
+      console.error('create_account failed:', err);
+      show_toast('Could not create account.', 'error');
+      refresh_account_ui();
+    });
 }
 
 // =========================================================================
 // Accounts management modal (opens from the header button or dropdown action)
 // =========================================================================
 
+function _trap_modal_focus(backdrop, e) {
+  if (e.key !== 'Tab' || !backdrop || backdrop.hidden) return;
+  const focusable = Array.from(
+    backdrop.querySelectorAll(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter(el => el.offsetParent !== null);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 function open_accounts_modal() {
-  if (batchRunning) {
-    show_toast('Account changes are disabled while the batch is running.', 'warning');
+  if (batchRunning || singleRunActive) {
+    show_toast('Account changes are disabled while a run is active.', 'warning');
     return;
   }
   const backdrop = document.getElementById('accounts_modal');
   if (!backdrop) return;
+  _lastFocusBeforeModal = document.activeElement;
   backdrop.hidden = false;
   if (typeof render_accounts_section === 'function') {
     render_accounts_section(accountsCache);
   }
+  apply_slab_textures();
+  setTimeout(() => {
+    const first = backdrop.querySelector('button:not(:disabled)');
+    if (first) first.focus();
+  }, 10);
 }
 
 function close_accounts_modal() {
   const backdrop = document.getElementById('accounts_modal');
+  const wasOpen = backdrop && !backdrop.hidden;
   if (backdrop) backdrop.hidden = true;
+  if (wasOpen && _lastFocusBeforeModal && typeof _lastFocusBeforeModal.focus === 'function') {
+    _lastFocusBeforeModal.focus();
+    _lastFocusBeforeModal = null;
+  }
 }
 
 // =========================================================================
@@ -1104,7 +1663,7 @@ function sync_force_task_controls() {
 async function save_force_task_controls() {
   const daily = document.getElementById('forceDailyToggle');
   const visual = document.getElementById('forceVisualToggle');
-  await pywebview.api.set_force_tasks(
+  return pywebview.api.set_force_tasks(
     Boolean(daily && daily.checked),
     Boolean(visual && visual.checked)
   );
@@ -1118,20 +1677,48 @@ function open_settings_modal() {
   const backdrop = document.getElementById('settings_modal');
   if (!backdrop) return;
 
-  Promise.all([
-    pywebview.api.get_all_schedules(),
-    pywebview.api.get_launch_on_startup(),
-    pywebview.api.get_close_to_tray(),
-    pywebview.api.get_llm_config(),
-    pywebview.api.get_enable_daily_tasks(),
-    pywebview.api.get_enable_visual_search(),
-    pywebview.api.get_force_tasks(),
-    pywebview.api.get_daily_first(),
-    pywebview.api.get_manual_search_delay(),
-    pywebview.api.get_batch_pacing(),
-    pywebview.api.get_search_profiles(),
-    pywebview.api.get_behavior_options(),
-  ]).then(([schedules, startup, closeToTray, llmConfig, enableDailyTasks, enableVisualSearch, forceTasks, dailyFirst, searchDelay, batchPacing, profiles, behavior]) => {
+  const seq = ++_settingsLoadSeq;
+  _settingsLoaded = false;
+  _initialSchedulesById = {};
+  const saveBtn = document.getElementById('settingsSave');
+  if (saveBtn) saveBtn.disabled = true;
+  _lastFocusBeforeModal = document.activeElement;
+  backdrop.hidden = false;
+  show_settings_section(currentSettingsSection);
+  sync_settings_eyes();
+  apply_slab_textures();
+  setTimeout(() => {
+    const first = backdrop.querySelector('button:not(:disabled), input:not(:disabled), select:not(:disabled)');
+    if (first) first.focus();
+  }, 10);
+
+  // Ask first: while settings.json was never read, the getters return defaults.
+  Promise.resolve(pywebview.api.is_settings_readable()).then(readable => {
+    if (!readable) throw new Error('settings.json could not be read');
+    return Promise.all([
+      pywebview.api.get_all_schedules(),
+      pywebview.api.get_launch_on_startup(),
+      pywebview.api.get_close_to_tray(),
+      pywebview.api.get_llm_config(),
+      pywebview.api.get_enable_daily_tasks(),
+      pywebview.api.get_enable_visual_search(),
+      pywebview.api.get_force_tasks(),
+      pywebview.api.get_daily_first(),
+      pywebview.api.get_manual_search_delay(),
+      pywebview.api.get_batch_pacing(),
+      pywebview.api.get_search_profiles(),
+      pywebview.api.get_behavior_options(),
+    ]);
+  }).then(([schedules, startup, closeToTray, llmConfig, enableDailyTasks, enableVisualSearch, forceTasks, dailyFirst, searchDelay, batchPacing, profiles, behavior]) => {
+    if (seq !== _settingsLoadSeq) return;
+    _initialSchedulesById = {};
+    for (const item of (schedules || [])) {
+      _initialSchedulesById[item.id] = JSON.stringify({
+        dashboardVariant: item.dashboard_variant || 'auto',
+        searchProfile: item.search_profile || 'auto',
+        schedule: item.schedule || {},
+      });
+    }
     searchProfilesCache = Array.isArray(profiles) ? profiles : [];
     render_schedule_cards(schedules || []);
 
@@ -1212,17 +1799,27 @@ function open_settings_modal() {
         `Detected language: ${eff}. Leave "auto" to follow your system, or enter a locale like fr-FR.`;
     }
     apply_llm_field_state();
+    sync_settings_eyes();
+    apply_slab_textures();
+    _settingsLoaded = true;
+    if (saveBtn) saveBtn.disabled = false;
   }).catch(err => {
+    if (seq !== _settingsLoadSeq) return;
+    _settingsLoaded = false;
+    if (saveBtn) saveBtn.disabled = true;
     console.error('Failed to load settings:', err);
-    show_toast('Could not load settings.', 'error');
+    show_toast('Could not load settings. Close this window and open it again.', 'error');
   });
-
-  backdrop.hidden = false;
 }
 
 function close_settings_modal() {
   const backdrop = document.getElementById('settings_modal');
+  const wasOpen = backdrop && !backdrop.hidden;
   if (backdrop) backdrop.hidden = true;
+  if (wasOpen && _lastFocusBeforeModal && typeof _lastFocusBeforeModal.focus === 'function') {
+    _lastFocusBeforeModal.focus();
+    _lastFocusBeforeModal = null;
+  }
 }
 
 // Run all accounts pacing. Defaults mirror src/batch_pacing.py.
@@ -1272,18 +1869,26 @@ function read_batch_pacing_fields() {
   for (const [key, id] of Object.entries(BATCH_PACING_NUMBER_FIELDS)) {
     pacing[key] = parseFloat(document.getElementById(id).value);
   }
+  // Skip validation of disabled numeric fields when pacing is off.
+  if (!pacing.enabled) {
+    return { pacing: { enabled: false } };
+  }
 
   const inRange = (value, max) => Number.isFinite(value) && value >= 0 && value <= max;
-  if (!inRange(pacing.account_gap_min, 240) || !inRange(pacing.account_gap_max, 240)
-      || pacing.account_gap_min > pacing.account_gap_max) {
-    return { error: 'Pause between accounts must be 0–240 minutes, with minimum ≤ maximum.' };
+  if (!inRange(pacing.account_gap_min, 240)) {
+    return { error: 'Pause between accounts must be 0–240 minutes, with minimum ≤ maximum.', fieldId: 'batchGapMin' };
   }
-  if (!inRange(pacing.phase_gap_min, 1800) || !inRange(pacing.phase_gap_max, 1800)
-      || pacing.phase_gap_min > pacing.phase_gap_max) {
-    return { error: 'Pause between PC and Mobile must be 0–1800 s, with minimum ≤ maximum.' };
+  if (!inRange(pacing.account_gap_max, 240) || pacing.account_gap_min > pacing.account_gap_max) {
+    return { error: 'Pause between accounts must be 0–240 minutes, with minimum ≤ maximum.', fieldId: 'batchGapMax' };
+  }
+  if (!inRange(pacing.phase_gap_min, 1800)) {
+    return { error: 'Pause between PC and Mobile must be 0–1800 s, with minimum ≤ maximum.', fieldId: 'batchPhaseGapMin' };
+  }
+  if (!inRange(pacing.phase_gap_max, 1800) || pacing.phase_gap_min > pacing.phase_gap_max) {
+    return { error: 'Pause between PC and Mobile must be 0–1800 s, with minimum ≤ maximum.', fieldId: 'batchPhaseGapMax' };
   }
   if (!Number.isInteger(pacing.count_variance) || !inRange(pacing.count_variance, 50)) {
-    return { error: 'Extra searches must be a whole number from 0 to 50 %.' };
+    return { error: 'Extra searches must be a whole number from 0 to 50 %.', fieldId: 'batchCountVariance' };
   }
   return { pacing: pacing };
 }
@@ -1302,7 +1907,11 @@ function apply_llm_field_state() {
   const toggle = document.getElementById('llmToggle');
   const fields = document.getElementById('llm_fields');
   if (!fields) return;
-  fields.classList.toggle('dim', !(toggle && toggle.checked));
+  const enabled = Boolean(toggle && toggle.checked);
+  fields.classList.toggle('dim', !enabled);
+  fields.querySelectorAll('input, select, button').forEach(el => {
+    el.disabled = !enabled;
+  });
   apply_llm_provider_state();
 }
 
@@ -1381,14 +1990,15 @@ function render_schedule_cards(schedules) {
 }
 
 function format_schedule_summary(item, sched, enabled) {
+  if (item && item.unreadable) return 'Account data could not be read';
   const prefix = item.first_setup_done ? '' : 'Setup pending · ';
   if (!enabled) return prefix + 'Schedule off';
-  const pc = sched.queries_pc != null ? sched.queries_pc : 30;
-  const mobile = sched.queries_mobile != null ? sched.queries_mobile : 20;
+  const pc = Number.isFinite(sched.queries_pc) ? sched.queries_pc : 30;
+  const mobile = Number.isFinite(sched.queries_mobile) ? sched.queries_mobile : 20;
   const time = (sched.run_time && /^\d{2}:\d{2}$/.test(sched.run_time)) ? sched.run_time : '09:00';
   if (sched.advancedScheduling) {
-    const dur = sched.runDuration != null ? sched.runDuration : 3;
-    const qph = sched.queriesPerHour != null ? sched.queriesPerHour : 10;
+    const dur = Number.isFinite(sched.runDuration) ? sched.runDuration : 3;
+    const qph = Number.isFinite(sched.queriesPerHour) ? sched.queriesPerHour : 10;
     return `${prefix}${time} · PC ${pc} / Mobile ${mobile} · ${dur}h @ ${qph}/h`;
   }
   return `${prefix}${time} · PC ${pc} / Mobile ${mobile}`;
@@ -1396,11 +2006,15 @@ function format_schedule_summary(item, sched, enabled) {
 
 function build_schedule_card(item, allSchedules) {
   const acc = { id: item.id, label: item.label };
+  const isUnreadable = Boolean(item.unreadable);
   const sched = item.schedule || {};
 
   const card = document.createElement('div');
-  card.className = 'schedule-card' + (sched.enabled ? '' : ' disabled');
+  card.className =
+    'schedule-card' +
+    (isUnreadable ? ' unreadable disabled' : (sched.enabled ? '' : ' disabled'));
   card.dataset.id = item.id;
+  if (isUnreadable) card.dataset.unreadable = 'true';
 
   // Header: accordion trigger (avatar + info + chevron) + enable toggle.
   const header = document.createElement('div');
@@ -1411,7 +2025,7 @@ function build_schedule_card(item, allSchedules) {
   trigger.className = 'schedule-card-trigger';
   trigger.setAttribute('aria-expanded', 'false');
 
-  trigger.appendChild(make_avatar(acc));
+  trigger.appendChild(_make_account_gem(item));
 
   const title = document.createElement('div');
   title.className = 'schedule-card-title';
@@ -1440,19 +2054,14 @@ function build_schedule_card(item, allSchedules) {
 
   header.appendChild(trigger);
 
-  const toggleWrap = document.createElement('label');
-  toggleWrap.className = 'toggle-compact';
-  toggleWrap.title = 'Enable schedule';
-  const toggleInput = document.createElement('input');
-  toggleInput.type = 'checkbox';
-  toggleInput.className = 'schedule-enabled';
-  toggleInput.checked = Boolean(sched.enabled);
-  toggleInput.setAttribute('aria-label', 'Enable schedule for ' + acc.label);
-  const togglePill = document.createElement('span');
-  togglePill.className = 'toggle-pill';
-  toggleWrap.appendChild(toggleInput);
-  toggleWrap.appendChild(togglePill);
-  header.appendChild(toggleWrap);
+  const schedEye = _make_eye_checkbox(
+    'schedule-enabled',
+    Boolean(sched.enabled),
+    'Enable schedule for ' + acc.label,
+    'Enable schedule'
+  );
+  const toggleInput = schedEye.input;
+  header.appendChild(schedEye.wrap);
 
   card.appendChild(header);
 
@@ -1474,24 +2083,26 @@ function build_schedule_card(item, allSchedules) {
   // Search interests (applies to every run of this account).
   body.appendChild(make_search_profile_field(item, allSchedules || []));
 
-  // Advanced scheduling sub-toggle row.
-  const advRow = document.createElement('label');
-  advRow.className = 'sched-adv-row';
-  const advInput = document.createElement('input');
-  advInput.type = 'checkbox';
-  advInput.className = 'schedule-advanced';
-  advInput.checked = Boolean(sched.advancedScheduling);
-  const advPill = document.createElement('span');
-  advPill.className = 'toggle-pill';
-  const advLabel = document.createElement('span');
-  advLabel.className = 'sched-adv-label';
-  advLabel.textContent = 'Advanced scheduling (drip-feed across duration)';
-  const advWrap = document.createElement('span');
-  advWrap.className = 'toggle-compact';
-  advWrap.appendChild(advInput);
-  advWrap.appendChild(advPill);
-  advRow.appendChild(advWrap);
-  advRow.appendChild(advLabel);
+  // Advanced scheduling sub-toggle row (eye switch).
+  const advRow = document.createElement('div');
+  advRow.className = 'sched-adv-row set-row';
+  const advText = document.createElement('div');
+  const advTitle = document.createElement('b');
+  advTitle.className = 'sched-adv-label';
+  advTitle.textContent = 'Advanced scheduling';
+  const advHint = document.createElement('small');
+  advHint.textContent = 'Spreads the searches over several hours.';
+  advText.appendChild(advTitle);
+  advText.appendChild(advHint);
+  const advEye = _make_eye_checkbox(
+    'schedule-advanced',
+    Boolean(sched.advancedScheduling),
+    'Advanced scheduling for ' + acc.label,
+    'Advanced scheduling'
+  );
+  const advInput = advEye.input;
+  advRow.appendChild(advText);
+  advRow.appendChild(advEye.wrap);
   body.appendChild(advRow);
 
   // PC + Mobile row.
@@ -1562,28 +2173,41 @@ function build_schedule_card(item, allSchedules) {
 
   toggleInput.addEventListener('change', () => {
     card.classList.toggle('disabled', !toggleInput.checked);
+    sync_settings_eyes();
     refreshSummary();
   });
   advInput.addEventListener('change', () => {
     rowAdv.classList.toggle('dim', !advInput.checked);
+    sync_settings_eyes();
     refreshSummary();
   });
   body.querySelectorAll('input[type="number"], input[type="time"]').forEach(f => {
     f.addEventListener('input', refreshSummary);
   });
 
+  if (isUnreadable) {
+    card.querySelectorAll('button, input, select').forEach(el => {
+      el.disabled = true;
+    });
+  }
+
   return card;
 }
+
+let _fieldIdSeq = 0;
 
 function make_select_field(labelText, className, value, options) {
   const wrap = document.createElement('div');
   wrap.className = 'form-field';
+  const fieldId = `ar_field_${++_fieldIdSeq}`;
 
   const label = document.createElement('label');
   label.textContent = labelText;
+  label.htmlFor = fieldId;
   wrap.appendChild(label);
 
   const select = document.createElement('select');
+  select.id = fieldId;
   select.className = className;
   options.forEach(opt => {
     const o = document.createElement('option');
@@ -1600,12 +2224,15 @@ function make_select_field(labelText, className, value, options) {
 function make_form_field(labelText, inputType, className, value, opts) {
   const wrap = document.createElement('div');
   wrap.className = 'form-field';
+  const fieldId = `ar_field_${++_fieldIdSeq}`;
 
   const label = document.createElement('label');
   label.textContent = labelText;
+  label.htmlFor = fieldId;
   wrap.appendChild(label);
 
   const input = document.createElement('input');
+  input.id = fieldId;
   input.type = inputType;
   input.className = className;
   input.value = value;
@@ -1619,21 +2246,43 @@ function make_form_field(labelText, inputType, className, value, opts) {
 }
 
 async function save_settings() {
+  if (!_settingsLoaded) {
+    show_toast('Settings are not loaded yet.', 'warning');
+    return;
+  }
   const cards = Array.from(document.querySelectorAll('#schedule_accounts_list .schedule-card'));
   const closeToTrayWanted = document.getElementById('closeToTrayToggle').checked;
   const startupWanted = document.getElementById('startupToggle').checked;
 
+  const focusInvalid = (secIdx, el, cardEl) => {
+    show_settings_section(secIdx);
+    if (cardEl && !cardEl.classList.contains('expanded')) {
+      cardEl.classList.add('expanded');
+      const trig = cardEl.querySelector('.schedule-card-trigger');
+      if (trig) trig.setAttribute('aria-expanded', 'true');
+    }
+    if (el && typeof el.focus === 'function') {
+      setTimeout(() => el.focus(), 10);
+    }
+  };
+
   // Validate + collect payloads per account.
   const payloads = [];
   for (const card of cards) {
+    if (card.dataset.unreadable === 'true') continue;
     const id = card.dataset.id;
     const enabled = card.querySelector('.schedule-enabled').checked;
     const advancedScheduling = card.querySelector('.schedule-advanced').checked;
-    const pc = parseInt(card.querySelector('.schedule-queries-pc').value, 10);
-    const mobile = parseInt(card.querySelector('.schedule-queries-mobile').value, 10);
-    const runDuration = parseInt(card.querySelector('.schedule-run-duration').value, 10);
-    const queriesPerHour = parseInt(card.querySelector('.schedule-queries-per-hour').value, 10);
-    const runTime = card.querySelector('.schedule-run-time').value;
+    const pcEl = card.querySelector('.schedule-queries-pc');
+    const mobileEl = card.querySelector('.schedule-queries-mobile');
+    const durEl = card.querySelector('.schedule-run-duration');
+    const qphEl = card.querySelector('.schedule-queries-per-hour');
+    const timeEl = card.querySelector('.schedule-run-time');
+    const pc = parseInt(pcEl.value, 10);
+    const mobile = parseInt(mobileEl.value, 10);
+    const runDuration = parseInt(durEl.value, 10);
+    const queriesPerHour = parseInt(qphEl.value, 10);
+    const runTime = timeEl.value;
     const dashEl = card.querySelector('.schedule-dashboard');
     const dashboardVariant = dashEl && ['auto', 'legacy', 'new'].includes(dashEl.value)
       ? dashEl.value : 'auto';
@@ -1642,27 +2291,33 @@ async function save_settings() {
 
     if (enabled) {
       if (isNaN(pc) || pc < 0 || pc > 130) {
+        focusInvalid(5, pcEl, card);
         show_toast('PC queries must be between 0 and 130.', 'warning');
         return;
       }
       if (isNaN(mobile) || mobile < 0 || mobile > 99) {
+        focusInvalid(5, mobileEl, card);
         show_toast('Mobile queries must be between 0 and 99.', 'warning');
         return;
       }
       if ((pc || 0) + (mobile || 0) === 0) {
+        focusInvalid(5, pcEl, card);
         show_toast('Set at least one of PC or Mobile queries above 0.', 'warning');
         return;
       }
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(runTime || '')) {
+        focusInvalid(5, timeEl, card);
         show_toast('Daily run time must be a valid HH:MM value.', 'warning');
         return;
       }
       if (advancedScheduling) {
         if (isNaN(runDuration) || runDuration < 1 || runDuration > 24) {
+          focusInvalid(5, durEl, card);
           show_toast('Run duration must be between 1 and 24 hours.', 'warning');
           return;
         }
         if (isNaN(queriesPerHour) || queriesPerHour < 1 || queriesPerHour > 99) {
+          focusInvalid(5, qphEl, card);
           show_toast('Queries per hour must be between 1 and 99.', 'warning');
           return;
         }
@@ -1686,128 +2341,153 @@ async function save_settings() {
   }
 
   // Manual search pace (seconds). Mirrors the backend's bounds.
-  const delayMinValue = parseFloat(document.getElementById('searchDelayMin').value);
-  const delayMaxValue = parseFloat(document.getElementById('searchDelayMax').value);
+  const delayMinEl = document.getElementById('searchDelayMin');
+  const delayMaxEl = document.getElementById('searchDelayMax');
+  const delayMinValue = parseFloat(delayMinEl.value);
+  const delayMaxValue = parseFloat(delayMaxEl.value);
   if (!Number.isFinite(delayMinValue) || !Number.isFinite(delayMaxValue)
       || delayMinValue < 0 || delayMaxValue > 1800 || delayMinValue > delayMaxValue) {
+    focusInvalid(2, delayMinEl);
     show_toast('Search delay must be 0–1800 s, with minimum ≤ maximum.', 'warning');
     return;
   }
 
   const batchPacing = read_batch_pacing_fields();
   if (batchPacing.error) {
+    focusInvalid(3, document.getElementById(batchPacing.fieldId || 'batchGapMin'));
     show_toast(batchPacing.error, 'warning');
     return;
   }
 
   const providerValue = document.getElementById('llmProvider').value;
-  const baseUrlValue = document.getElementById('llmBaseUrl').value.trim();
+  const baseUrlEl = document.getElementById('llmBaseUrl');
+  const modelEl = document.getElementById('llmModel');
+  const baseUrlValue = baseUrlEl.value.trim();
   const llmEnabled = Boolean(document.getElementById('llmToggle').checked);
   if (llmEnabled && providerValue === 'openai-compatible' && !/^https?:\/\/\S+$/i.test(baseUrlValue)) {
+    focusInvalid(4, baseUrlEl);
     show_toast('Enter the Base URL of your OpenAI-compatible endpoint (http:// or https://).', 'warning');
     return;
   }
   if (llmEnabled && providerValue === 'openai-compatible'
-      && !document.getElementById('llmModel').value.trim()) {
+      && !modelEl.value.trim()) {
+    focusInvalid(4, modelEl);
     show_toast('OpenAI-compatible endpoints need a model name.', 'warning');
     return;
   }
 
-  try {
-    // Persist each account's dashboard choice first (independent of the
-    // schedule payload; kept out of the results[] slicing below).
-    await Promise.all(payloads.map(p =>
-      pywebview.api.set_dashboard_variant(p.id, p.dashboardVariant)
-    ));
-
-    // Persist each account's search interests the same way.
-    const profileResults = await Promise.all(payloads
-      .filter(p => p.searchProfile)
-      .map(p => pywebview.api.set_search_profile(p.id, p.searchProfile)));
-    if (profileResults.some(ok => ok === false)) {
-      show_toast('Could not save the search interests for an account.', 'error');
+  const failed = [];
+  const runSave = async (name, fn) => {
+    try {
+      const ok = await fn();
+      if (ok === false) failed.push(name);
+    } catch (err) {
+      console.error(`save_settings (${name}) failed:`, err);
+      failed.push(name);
     }
+  };
 
-    // Persist the enable/disable toggles for Daily Tasks and Visual Search.
-    const enableDailyTasksEl = document.getElementById('enableDailyTasksToggle');
-    const enableVisualSearchEl = document.getElementById('enableVisualSearchToggle');
-
-    await pywebview.api.set_enable_daily_tasks(
-      Boolean(enableDailyTasksEl && enableDailyTasksEl.checked)
-    );
-
-    await pywebview.api.set_enable_visual_search(
-      Boolean(enableVisualSearchEl && enableVisualSearchEl.checked)
-    );
-
-    // Persist the force toggles (independent of the schedule slicing).
-    await save_force_task_controls();
-
-    // Persist the Daily Set ordering (independent of the schedule slicing).
-    const dailyFirstEl = document.getElementById('dailyFirstToggle');
-    await pywebview.api.set_daily_first(Boolean(dailyFirstEl && dailyFirstEl.checked));
-
-    // Persist LLM search-term config (independent of the schedule slicing).
-    await pywebview.api.set_llm_config(
-      llmEnabled,
-      providerValue,
-      document.getElementById('llmModel').value,
-      document.getElementById('llmApiKey').value,
-      document.getElementById('llmLocale').value,
-      baseUrlValue
-    );
-
-    const delaySaved = await pywebview.api.set_manual_search_delay(delayMinValue, delayMaxValue);
-    if (delaySaved === false) {
-      show_toast('Could not save the search delay.', 'error');
-    }
-
-    const behaviorSaved = await pywebview.api.set_behavior_options(
-      Boolean(document.getElementById('randomPausesToggle').checked),
-      Boolean(document.getElementById('showCursorToggle').checked)
-    );
-    if (behaviorSaved === false) {
-      show_toast('Could not save the search behavior options.', 'error');
-    }
-
-    const pacingSaved = await pywebview.api.set_batch_pacing(batchPacing.pacing);
-    if (pacingSaved === false) {
-      show_toast('Could not save the Run all accounts pacing.', 'error');
-    }
-
-    const scheduleCalls = payloads.map(p =>
-      pywebview.api.set_schedule(p.id, p.payload)
-    );
-
-    const startupInfo = await pywebview.api.get_launch_on_startup();
-    let startupCall = Promise.resolve(true);
-    if (startupInfo && startupInfo.supported && startupInfo.enabled !== startupWanted) {
-      startupCall = pywebview.api.set_launch_on_startup(startupWanted);
-    }
-
-    // Close-to-tray: persist unconditionally. The backend reads it at next
-    // app launch, so saving each time is cheap and avoids a stale state.
-    const closeToTrayCall = pywebview.api.set_close_to_tray(closeToTrayWanted);
-
-    const results = await Promise.all([...scheduleCalls, startupCall, closeToTrayCall]);
-    const startupOk = results[results.length - 2];
-    const scheduleResults = results.slice(0, -2);
-    const failures = scheduleResults.filter(ok => !ok).length;
-
-    if (failures > 0) {
-      show_toast(`${failures} schedule${failures > 1 ? 's' : ''} failed to save.`, 'error');
-      return;
-    }
-    if (!startupOk && startupInfo && startupInfo.supported) {
-      show_toast('Schedules saved, but startup setting failed.', 'warning');
-    } else {
-      show_toast('Settings saved.', 'success');
-    }
-    close_settings_modal();
-  } catch (err) {
-    console.error('save_settings failed:', err);
-    show_toast('Save failed.', 'error');
+  const changedDash = payloads.filter(p => {
+    const prevRaw = _initialSchedulesById[p.id];
+    if (!prevRaw) return true;
+    return (JSON.parse(prevRaw).dashboardVariant || 'auto') !== p.dashboardVariant;
+  });
+  if (changedDash.length > 0) {
+    await runSave('dashboard', async () => {
+      const results = await Promise.all(changedDash.map(p =>
+        pywebview.api.set_dashboard_variant(p.id, p.dashboardVariant)
+      ));
+      return !results.some(ok => ok === false);
+    });
   }
+
+  const changedProfiles = payloads.filter(p => {
+    if (!p.searchProfile) return false;
+    const prevRaw = _initialSchedulesById[p.id];
+    if (!prevRaw) return true;
+    return (JSON.parse(prevRaw).searchProfile || 'auto') !== p.searchProfile;
+  });
+  if (changedProfiles.length > 0) {
+    await runSave('search interests', async () => {
+      const results = await Promise.all(changedProfiles.map(p =>
+        pywebview.api.set_search_profile(p.id, p.searchProfile)
+      ));
+      return !results.some(ok => ok === false);
+    });
+  }
+
+  const enableDailyTasksEl = document.getElementById('enableDailyTasksToggle');
+  const enableVisualSearchEl = document.getElementById('enableVisualSearchToggle');
+  await runSave('Daily tasks', () => pywebview.api.set_enable_daily_tasks(
+    Boolean(enableDailyTasksEl && enableDailyTasksEl.checked)
+  ));
+  await runSave('Visual search', () => pywebview.api.set_enable_visual_search(
+    Boolean(enableVisualSearchEl && enableVisualSearchEl.checked)
+  ));
+
+  // Persist the force toggles together with Save so Cancel reverts them.
+  await runSave('force options', () => save_force_task_controls());
+
+  const dailyFirstEl = document.getElementById('dailyFirstToggle');
+  await runSave('Daily Set order', () => pywebview.api.set_daily_first(
+    Boolean(dailyFirstEl && dailyFirstEl.checked)
+  ));
+
+  await runSave('LLM settings', () => pywebview.api.set_llm_config(
+    llmEnabled,
+    providerValue,
+    document.getElementById('llmModel').value,
+    document.getElementById('llmApiKey').value,
+    document.getElementById('llmLocale').value,
+    baseUrlValue
+  ));
+
+  await runSave('search delay', () => pywebview.api.set_manual_search_delay(delayMinValue, delayMaxValue));
+  await runSave('search behavior', () => pywebview.api.set_behavior_options(
+    Boolean(document.getElementById('randomPausesToggle').checked),
+    Boolean(document.getElementById('showCursorToggle').checked)
+  ));
+  await runSave('batch pacing', () => pywebview.api.set_batch_pacing(batchPacing.pacing));
+
+  // Only send set_schedule for accounts whose schedule fields really changed.
+  const changedPayloads = payloads.filter(p => {
+    const prevRaw = _initialSchedulesById[p.id];
+    if (!prevRaw) return true;
+    const prev = JSON.parse(prevRaw).schedule || {};
+    const cur = p.payload;
+    return Boolean(prev.enabled) !== Boolean(cur.enabled)
+      || Boolean(prev.advancedScheduling) !== Boolean(cur.advancedScheduling)
+      || Number(prev.queries_pc) !== Number(cur.queries_pc)
+      || Number(prev.queries_mobile) !== Number(cur.queries_mobile)
+      || Number(prev.runDuration) !== Number(cur.runDuration)
+      || Number(prev.queriesPerHour) !== Number(cur.queriesPerHour)
+      || String(prev.run_time || '09:00') !== String(cur.run_time);
+  });
+  if (changedPayloads.length > 0) {
+    await runSave('schedules', async () => {
+      const scheduleResults = await Promise.all(
+        changedPayloads.map(p => pywebview.api.set_schedule(p.id, p.payload))
+      );
+      return !scheduleResults.some(ok => !ok);
+    });
+  }
+
+  await runSave('startup', async () => {
+    const startupInfo = await pywebview.api.get_launch_on_startup();
+    if (startupInfo && startupInfo.supported && startupInfo.enabled !== startupWanted) {
+      return pywebview.api.set_launch_on_startup(startupWanted);
+    }
+    return true;
+  });
+
+  await runSave('close to tray', () => pywebview.api.set_close_to_tray(closeToTrayWanted));
+
+  if (failed.length > 0) {
+    show_toast(`Could not save: ${failed.join(', ')}.`, 'error');
+    return;
+  }
+  show_toast('Settings saved.', 'success');
+  close_settings_modal();
 }
 
 // =========================================================================
@@ -1824,8 +2504,9 @@ function refresh_account_ui() {
       if (acc.is_current) { currentAccountId = acc.id; break; }
     }
 
-    render_account_trigger();
-    render_account_menu();
+    _lastKnownDate = local_iso_date();
+    _follow_active_page();
+    sync_scene_state();
 
     // Empty state overlay.
     const emptyState = document.getElementById('empty_state');
@@ -1942,25 +2623,40 @@ document.addEventListener('DOMContentLoaded', function() {
   const cta = document.getElementById('empty_cta');
   if (cta) cta.addEventListener('click', prompt_and_create_account);
 
-  // Account trigger opens the custom dropdown.
-  const trigger = document.getElementById('account_trigger');
-  if (trigger) {
-    trigger.addEventListener('click', (e) => {
-      e.stopPropagation();
-      toggle_account_menu();
+  // Escape closes the topmost open modal; Tab traps inside modals.
+  document.addEventListener('keydown', (e) => {
+    const appModal = document.getElementById('app_modal');
+    const settingsModalEl = document.getElementById('settings_modal');
+    const accountsModalEl = document.getElementById('accounts_modal');
+    if (e.key === 'Tab') {
+      if (appModal && !appModal.hidden) _trap_modal_focus(appModal, e);
+      else if (settingsModalEl && !settingsModalEl.hidden) _trap_modal_focus(settingsModalEl, e);
+      else if (accountsModalEl && !accountsModalEl.hidden) _trap_modal_focus(accountsModalEl, e);
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (appModal && !appModal.hidden) close_modal(null);
+      else if (settingsModalEl && !settingsModalEl.hidden) close_settings_modal();
+      else if (accountsModalEl && !accountsModalEl.hidden) close_accounts_modal();
+    }
+  });
+
+  // Project link in Settings -> General opens in external browser.
+  const githubLink = document.getElementById('githubLink');
+  if (githubLink) {
+    githubLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (window.pywebview && pywebview.api && typeof pywebview.api.open_link === 'function') {
+        pywebview.api.open_link(githubLink.href);
+      }
     });
   }
 
-  // Click outside closes the dropdown.
-  document.addEventListener('click', (e) => {
-    const picker = document.getElementById('account_picker');
-    if (picker && !picker.contains(e.target)) toggle_account_menu(false);
+  // Detect local midnight rollover while app stays open in tray/window.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) check_date_rollover();
   });
-
-  // Escape closes the dropdown.
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') toggle_account_menu(false);
-  });
+  window.setInterval(() => check_date_rollover(), 60000);
 
   // Header "manage accounts" button.
   const manageBtn = document.getElementById('manageBtn');
@@ -1981,14 +2677,9 @@ document.addEventListener('DOMContentLoaded', function() {
   ['forceDailyToggle', 'forceVisualToggle'].forEach((id) => {
     const toggle = document.getElementById(id);
     if (!toggle) return;
-    toggle.addEventListener('change', async () => {
+    // Save with Save button so Cancel reverts Force switches (D4).
+    toggle.addEventListener('change', () => {
       sync_force_task_controls();
-      try {
-        await save_force_task_controls();
-      } catch (err) {
-        console.error('Failed to save force task settings:', err);
-        show_toast('Could not save task override.', 'error');
-      }
     });
   });
 
@@ -2050,23 +2741,16 @@ document.addEventListener('DOMContentLoaded', function() {
   });
 });
 
-window.addEventListener('pywebviewready', function() {
-  // Report the OS/browser language so LLM query generation can default to it.
-  try {
-    if (navigator && navigator.language &&
-        typeof pywebview.api.set_detected_locale === 'function') {
-      pywebview.api.set_detected_locale(navigator.language);
-    }
-  } catch (e) {
-    console.error('Failed to report locale:', e);
-  }
-
+// Also called by the backend when settings.json was locked at start and these
+// values were only defaults.
+function load_saved_choices() {
   pywebview.api.get_settings().then(function(settings) {
     set_browser_visibility_ui(Boolean(settings.hide_browser));
     const batchToggle = document.getElementById('batchDailyTasksToggle');
     if (batchToggle) {
-      batchToggle.checked = Boolean(settings.batch_include_daily_tasks);
+      set_switch_on(batchToggle, Boolean(settings.batch_include_daily_tasks));
     }
+    sync_scene_state();
   });
 
   // Load saved query counts from global settings.
@@ -2078,7 +2762,23 @@ window.addEventListener('pywebviewready', function() {
   }).catch(err => {
     console.error('Failed to load query counts:', err);
   });
+}
 
+window.addEventListener('pywebviewready', function() {
+  // Report the OS/browser language so LLM query generation can default to it.
+  try {
+    if (navigator && navigator.language &&
+        typeof pywebview.api.set_detected_locale === 'function') {
+      pywebview.api.set_detected_locale(navigator.language);
+    }
+  } catch (e) {
+    console.error('Failed to report locale:', e);
+  }
+
+  load_saved_choices();
   refresh_account_ui();
   start_loader();
+  if (typeof pywebview.api.mark_ui_ready === 'function') {
+    pywebview.api.mark_ui_ready();
+  }
 });

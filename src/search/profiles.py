@@ -54,18 +54,23 @@ def load_profiles(path):
     """
     Load and validate the search profiles file. Never raises.
 
-    Returns:
-        list[dict]: valid profiles, in file order; [] if the file is missing
-        or malformed.
+    Transient OSError failures are not cached so locked files are retried later.
     """
     if path in _cache:
         return _cache[path]
     try:
         with open(path, "r", encoding="utf-8") as file:
             data = json.load(file)
-        profiles = [p for p in data.get("profiles", []) if _is_valid_profile(p)]
-    except (OSError, ValueError, AttributeError, TypeError):
-        profiles = []
+    except OSError:
+        return []
+    except (ValueError, TypeError):
+        _cache[path] = []
+        return []
+    raw_profiles = data.get("profiles", []) if isinstance(data, dict) else []
+    if not isinstance(raw_profiles, list):
+        _cache[path] = []
+        return []
+    profiles = [p for p in raw_profiles if _is_valid_profile(p)]
     _cache[path] = profiles
     return profiles
 
@@ -79,12 +84,26 @@ def _is_valid_profile(profile):
     for interest in interests:
         if not isinstance(interest, dict) or not interest.get("name"):
             return False
-        if not isinstance(interest.get("queries", []), list):
+        queries = interest.get("queries", [])
+        if not isinstance(queries, list) or not all(
+            isinstance(q, str) for q in queries
+        ):
             return False
-        for topic in interest.get("topics", []):
-            if not isinstance(topic.get("items"), list):
+        topics = interest.get("topics", [])
+        if not isinstance(topics, list):
+            return False
+        for topic in topics:
+            if not isinstance(topic, dict):
                 return False
-            if not all("{}" in t for t in topic.get("templates", [])):
+            items = topic.get("items")
+            if not isinstance(items, list) or not all(
+                isinstance(i, str) for i in items
+            ):
+                return False
+            templates = topic.get("templates", [])
+            if not isinstance(templates, list) or not all(
+                isinstance(t, str) and "{}" in t for t in templates
+            ):
                 return False
     return True
 

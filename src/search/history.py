@@ -1,8 +1,23 @@
 """History storage and retrieval for per-account searches."""
 
 import os
-import json
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from ..json_store import read_json_detailed, read_json_strict, write_json
+
+_DATE_FORMAT = "%m-%d-%Y"
+
+# Older searches are removed when the next one is saved. The app itself only
+# looks back a few days (RECENT_WINDOWS in profiles.py).
+HISTORY_KEEP_DAYS = 90
+
+
+def _is_expired(record, oldest):
+    """True for a record dated before *oldest*; unknown dates are never expired."""
+    try:
+        return datetime.strptime(record["date"], _DATE_FORMAT).date() < oldest
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class HistoryManager:
@@ -30,66 +45,42 @@ class HistoryManager:
         Retrieve the search history from the JSON file.
         Returns an empty list if the file is missing or unreadable.
         """
-
         if (
             not os.path.exists(self.history_file)
             or os.path.getsize(self.history_file) == 0
         ):
             return []
 
-        try:
-            with open(self.history_file, "r", encoding="utf-8") as file:
-                history = json.load(file)
-
-                if not isinstance(history, list):
-                    raise ValueError("History data must be a list")
-
-                return history
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        history, status = read_json_detailed(self.history_file, [])
+        if status == "unreadable":
+            self._log("[WARNING] History file is temporarily locked.")
+            return []
+        if status == "corrupt" or not isinstance(history, list):
             self._log(
                 "[ERROR] History file was unreadable or damaged. Starting with a fresh one."
             )
+            if status == "ok":
+                from ..json_store import _backup_corrupt_file
 
-            backup_path = self.history_file + ".backup"
-
-            if os.path.exists(backup_path):
-                os.remove(backup_path)
-
-            os.replace(self.history_file, backup_path)
-
-            with open(self.history_file, "w", encoding="utf-8") as file:
-                json.dump([], file, indent=4)
-
+                _backup_corrupt_file(self.history_file)
+            try:
+                write_json(self.history_file, [])
+            except OSError:
+                pass
             return []
+        return history
 
     def save_history(self, history_list):
-        """
-        Save the search history to a JSON file atomically via a temp file.
-
-        Args:
-            history_list (list): The list of search records to save.
-        """
-
-        os.makedirs(os.path.dirname(self.history_file), exist_ok=True)
-
-        temp_file = self.history_file + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(history_list, file, indent=4)
-
-        os.replace(temp_file, self.history_file)
+        """Save search history atomically with Windows lock retries."""
+        write_json(self.history_file, history_list)
 
     def add_to_history(self, query_text, status):
         """
-        Append a search record with the current date, time, query, and status.
-
-        Args:
-            query_text (str): The search query text.
-            status (str): The status of the search.
+        Append a search record and drop those older than HISTORY_KEEP_DAYS.
+        A locked history file is never overwritten.
         """
-
         now = datetime.now()
-        current_date = now.strftime("%m-%d-%Y")
+        current_date = now.strftime(_DATE_FORMAT)
         current_time = now.strftime("%H:%M:%S")
 
         new_record = {
@@ -99,6 +90,13 @@ class HistoryManager:
             "status": status,
         }
 
-        history_list = self.get_history()
+        if os.path.exists(self.history_file) and os.path.getsize(self.history_file) > 0:
+            history_list = read_json_strict(self.history_file, [])
+            if not isinstance(history_list, list):
+                history_list = []
+        else:
+            history_list = []
+        oldest = now.date() - timedelta(days=HISTORY_KEEP_DAYS)
+        history_list = [r for r in history_list if not _is_expired(r, oldest)]
         history_list.append(new_record)
         self.save_history(history_list)

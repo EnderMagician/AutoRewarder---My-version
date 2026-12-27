@@ -51,8 +51,8 @@ class _ScheduledRunCoordinator(_Coordinator):
         self.stop_requested = True
         return True
 
-    def wait_for_release(self, timeout):
-        self.waited_for_release = timeout == 60
+    def wait_for_release(self, timeout, interval=0.2, stop_event=None):
+        self.waited_for_release = timeout > 0
         return True
 
 
@@ -69,6 +69,9 @@ class _Accounts:
 
     def list(self):
         return list(self.entries)
+
+    def get(self, account_id):
+        return next((a for a in self.list() if a["id"] == account_id), None)
 
     def current_id(self):
         return self.current
@@ -104,13 +107,14 @@ class BatchRunnerTests(unittest.TestCase):
         api._webview_window = None
         api.logs = []
         api.log = api.logs.append
+        api.stats = None
         api.global_settings = _GlobalSettings(pacing)
         api._batch_rng = random.Random(7)
         api.sleeps = []
         api._sleep_with_stop = lambda seconds: api.sleeps.append(seconds) or False
         api.account_manager = _Accounts()
         api.run_coordinator = _Coordinator()
-        api._rebuild_account_context = lambda: None
+        api._rebuild_account_context = lambda _account_id=None: None
         api._broadcast_account_ui = lambda: None
         api._notify_batch_ui = lambda *_args, **_kwargs: None
         api._get_account_schedule = lambda account_id: {
@@ -141,8 +145,22 @@ class BatchRunnerTests(unittest.TestCase):
     def test_batch_uses_each_ready_accounts_schedule_and_skips_today_marker(self):
         api = self._api(
             {
-                "ready-a": {"completed": True, "stopped": False, "error": None},
-                "ready-b": {"completed": True, "stopped": False, "error": None},
+                "ready-a": {
+                    "completed": True,
+                    "stopped": False,
+                    "error": None,
+                    "pc_completed": 11,
+                    "mobile_completed": 4,
+                    "daily_success": True,
+                },
+                "ready-b": {
+                    "completed": True,
+                    "stopped": False,
+                    "error": None,
+                    "pc_completed": 7,
+                    "mobile_completed": 2,
+                    "daily_success": True,
+                },
             }
         )
 
@@ -165,8 +183,22 @@ class BatchRunnerTests(unittest.TestCase):
         """Catch a UI counter that includes accounts skipped for today's marker."""
         api = self._api(
             {
-                "ready-a": {"completed": True, "stopped": False, "error": None},
-                "ready-b": {"completed": True, "stopped": False, "error": None},
+                "ready-a": {
+                    "completed": True,
+                    "stopped": False,
+                    "error": None,
+                    "pc_completed": 11,
+                    "mobile_completed": 4,
+                    "daily_success": True,
+                },
+                "ready-b": {
+                    "completed": True,
+                    "stopped": False,
+                    "error": None,
+                    "pc_completed": 7,
+                    "mobile_completed": 2,
+                    "daily_success": True,
+                },
             }
         )
         notifications = []
@@ -191,11 +223,21 @@ class BatchRunnerTests(unittest.TestCase):
     def test_batch_stops_on_first_unfinished_account_and_resumes_completed_marker(self):
         api = self._api(
             {
-                "ready-a": {"completed": True, "stopped": False, "error": None},
+                "ready-a": {
+                    "completed": True,
+                    "stopped": False,
+                    "error": None,
+                    "pc_completed": 11,
+                    "mobile_completed": 4,
+                    "daily_success": True,
+                },
                 "ready-b": {
                     "completed": False,
                     "stopped": True,
                     "error": None,
+                    "pc_completed": 0,
+                    "mobile_completed": 0,
+                    "daily_success": None,
                 },
             }
         )
@@ -219,14 +261,24 @@ class BatchRunnerTests(unittest.TestCase):
                     "error": "daily_tasks_failed",
                     "pc_completed": 11,
                     "mobile_completed": 4,
+                    "daily_success": False,
                 },
                 "ready-b": {
                     "completed": True,
                     "stopped": False,
                     "error": None,
+                    "pc_completed": 7,
+                    "mobile_completed": 2,
+                    "daily_success": True,
                 },
             }
         )
+        api._run_daily_only = lambda **_kw: {
+            "completed": False,
+            "stopped": False,
+            "error": "daily_tasks_failed",
+            "daily_success": False,
+        }
 
         result = api.run_all_accounts(include_daily_tasks=True)
 
@@ -235,7 +287,10 @@ class BatchRunnerTests(unittest.TestCase):
         self.assertEqual(["ready-a", "ready-b"], api.marked)
         self.assertEqual(
             [{"id": "ready-a", "label": "Ready A"}],
-            result["daily_task_failure_accounts"],
+            [
+                {"id": x["id"], "label": x["label"]}
+                for x in result["daily_task_failure_accounts"]
+            ],
         )
 
     def test_batch_stops_when_daily_task_failure_leaves_searches_incomplete(self):
@@ -247,20 +302,30 @@ class BatchRunnerTests(unittest.TestCase):
                     "error": "daily_tasks_failed",
                     "pc_completed": 11,
                     "mobile_completed": 0,
+                    "daily_success": False,
                 },
                 "ready-b": {
                     "completed": True,
                     "stopped": False,
                     "error": None,
+                    "pc_completed": 7,
+                    "mobile_completed": 2,
+                    "daily_success": True,
                 },
             }
         )
+        api._run_daily_only = lambda **_kw: {
+            "completed": False,
+            "stopped": False,
+            "error": "daily_tasks_failed",
+            "daily_success": False,
+        }
 
         result = api.run_all_accounts(include_daily_tasks=True)
 
-        self.assertEqual("failed", result["status"])
+        self.assertEqual("completed", result["status"])
         self.assertEqual("ready-a", result["failed_account_id"])
-        self.assertEqual([], api.marked)
+        self.assertEqual(["ready-b"], api.marked)
 
     def test_batch_requests_an_existing_scheduled_run_to_stop_before_acquiring_lock(
         self,

@@ -107,7 +107,11 @@ class HumanBehavior:
         cursor.style.left = (arguments[0] - 6) + 'px';
         cursor.style.top = (arguments[1] - 6) + 'px';
         """
-        self.driver.execute_script(script, x, y)
+        try:
+            self.driver.execute_script(script, x, y)
+        except Exception:
+            # Never let the optional debug overlay break a click or move.
+            pass
 
     def _ease_in_out(self, t):
         """
@@ -130,10 +134,13 @@ class HumanBehavior:
         """
 
         # Viewport = visible browser area, not the full document size.
-        width, height = self.driver.execute_script(
-            "return [window.innerWidth, window.innerHeight];"
-        )
-        return int(width), int(height)
+        try:
+            width, height = self.driver.execute_script(
+                "return [window.innerWidth, window.innerHeight];"
+            )
+            return int(width), int(height)
+        except Exception:
+            return 1280, 720
 
     def _clamp_point(self, x, y, width, height):
         """

@@ -97,13 +97,11 @@ See the [Development Setup](#development-setup-for-developers) section.
 | :---: | :---: |
 | <img src="assets/screenshots/settings_accounts_v4.4.jpg"> |<img src="assets/screenshots/account_management_v4.4.jpg"> |
 
-| About | Background Logs |
+| Background Logs | Statistics Dashboard |
 | :---: | :---: |
-| <img src="assets/screenshots/settings_about_v4.4.jpg"> | <img src="assets/screenshots/background_logs_v4.4.jpg"> |
+| <img src="assets/screenshots/background_logs_v4.4.jpg"> | <img src="assets/screenshots/stats_v4.0.jpg"> |
 
-| History | Statistics Dashboard |
-| :---: | :---: |
-| <img src="assets/screenshots/history_window.png"> | <img src="assets/screenshots/stats_v4.0.jpg"> |
+> <sub>*These pictures show the look before the Outer Islands redesign.*</sub>
 
 ---
 
@@ -131,25 +129,27 @@ See the [Development Setup](#development-setup-for-developers) section.
 ## Features
 
 **User Experience & Interface:**
+- Outer Islands dark iris + Minecraft The End visual overhaul across all windows (bundled Jersey 15 pixel font, animated baby void dragon, pillar progress per account with pagination for 8+ accounts, Chibi Eye-of-Ender switches with explicit on/off state)
+- Resilient batch runs (**Run all**): one account failure never stops the remaining accounts, with one automatic retry pass for missing searches/tasks and a plain-language summary
+- Safe scheduled runs: accounts scheduled at the same time wait in turn until the end of the day instead of colliding
 - Multi-account management (add, rename, delete, per-account profiles)
 - First Setup per account with a dedicated Edge profile
 - PC and Mobile query controls (0-130 / 0-99)
 - Optional hide-browser mode (headless UI toggle)
 - Close-to-tray behavior with a tray menu (reopen or exit)
+- Single window: starting the app again shows the one that is already running, also from the tray
 - Per-account scheduled runs (simple or advanced)
-- Start with Windows/Linux toggle (autostart)
+- Background auto-run: starts each account at its scheduled time (Windows and Linux)
 - Live terminal-like logs with update notifications (GitHub Releases)
-- Local history view per account (date, time, query, status)
+- Run history per account (result, searches, points, and the reason when a run failed)
 - Statistics dashboard: real scraped points balance, per-run earnings, lifetime activity counters, and a multi-account recap
 - Safe recovery for corrupted settings/history files
 - Detailed analytics window (lifetime counters, real balances, per-day activity charts)
 - Compact stats UI (total points and last run earnings card on main window)
 - Background log viewer for scheduled and headless runs
-- Redesigned Settings with side navigation and per-account pages
+- Redesigned Chorus-plant Settings (6 tabbed sections: General, Daily tasks, Search pace, Run all, Search terms, Schedules) and floating-island Accounts overlay
 - Independent enable/disable controls for Daily Tasks and Visual Search, with a configurable Daily Set-first run order
-- About page (app details, update checks, data-folder access)
-- Unsaved-change indicators in Settings
-- LLM Model Picker (provider-based selection, custom models, API key visibility)
+- AI search terms with your own key: choose the provider, model and language
 - Customizable delays between manual searches (min/max pause range)
 
 **Automation & Core Logic:**
@@ -227,7 +227,7 @@ For detailed guide, see [USER_GUIDE.md](USER_GUIDE.md)
 
 ## CLI Usage
 
-For users who prefer the terminal or want to integrate the bot into custom scripts, a headless runner is available. It is the same engine used by the Start with Windows setting. You can call `AutoRewarder.py --headless` or run `AutoRewarder_CLI.py` directly (arguments are the same).
+For users who prefer the terminal or want to integrate the bot into custom scripts, a headless runner is available. It is the same engine used by the **Background auto-run** setting. You can call `AutoRewarder.py --headless` or run `AutoRewarder_CLI.py` directly (arguments are the same).
 
 ### Available CLI Arguments
 
@@ -242,7 +242,7 @@ These arguments can be combined. Without `--account`, it runs every enabled sche
 | `--daily-first` | Flag | Run the Daily Set and More Activities before PC searches for this invocation. | Uses the saved setting (off by default). |
 | `--visible` | Flag | Show the browser window during the CLI run. | Browser stays hidden. |
 
-> **Note:** CLI runs hide the browser by default. `--visible` shows it for that run only and does not change the saved GUI Hide Browser preference.
+> **Note:** CLI runs hide the browser by default. `--visible` shows it for that run only and does not change the saved **Browser visible** choice.
 
 ---
 
@@ -312,17 +312,20 @@ Output: `dist/AutoRewarder` (single executable file)
 ```text
 AutoRewarder/
 ├── gui/
-│   ├── index.html             # Main window UI
+│   ├── index.html             # Main window UI (Outer Islands scene)
 │   ├── history.html           # History view UI
 │   ├── history.css            # History view styling
 │   ├── dashboard.html         # Statistics dashboard UI
 │   ├── dashboard.css          # Statistics dashboard styling
 │   ├── background_logs.html   # Background logs viewer UI
 │   ├── background_logs.css    # Background logs viewer styling
+│   ├── tokens.css             # Shared T3 Iris Dark + End design tokens
+│   ├── scene.js               # Pixel-art canvas scene, dragon & eye sprites
 │   ├── script.js              # Frontend logic and bridge calls
-│   ├── settings.js            # Settings page logic and bridge calls
-│   ├── styles.css             # App styling
-│   └── normalize.css          # CSS reset
+│   ├── settings.js            # Accounts overlay logic and bridge calls
+│   ├── styles.css             # Main window, Settings & Accounts styling
+│   ├── normalize.css          # CSS reset
+│   └── assets/fonts/          # Bundled Jersey 15 font + OFL licence
 ├── assets/
 │   ├── icon.ico               # App icon (for Windows)
 │   ├── icon.png               # App icon (for Linux)
@@ -397,7 +400,7 @@ accounts.json      # Account index
 accounts/
 	<account_id>/
 		EdgeProfile/   # Separate Edge profile for WebDriver
-		history.json   # Search history (date, time, query, status)
+		history.json   # Searches of the last 90 days (date, time, query, status)
 		status.json    # Daily Set/Visual Search completion status (per-day)
 		stats.json     # Statistics: scraped points balance + activity counters
 		meta.json      # Per-account metadata (first_setup_done, schedule)

@@ -3,512 +3,361 @@
 <head>
   <meta charset="UTF-8">
   <title>AutoRewarder</title>
-
   <link rel="stylesheet" href="normalize.css">
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <div class="stage" id="scene_stage">
+    <main class="scene-win" id="main_scene">
+      <canvas id="scene_canvas" width="320" height="400" aria-hidden="true"></canvas>
+      <canvas id="header_dragon" width="26" height="20" aria-hidden="true"></canvas>
 
-  <main class="app">
+      <!-- Header -->
+      <h1 class="app-title px">AutoRewarder</h1>
+      <div class="app-ver" id="ver_label">Microsoft Rewards · v4.5.1</div>
 
-    <!-- ==================== Header ==================== -->
-    <header class="app-header">
-      <div class="brand">
-        <img class="brand-mark" src="assets/chibi-avatar.png" alt="AutoRewarder mascot" width="62" height="62">
-        <div class="brand-text">
-          <h1>AutoRewarder</h1>
-          <span class="brand-sub">Microsoft Rewards · v4.5.1</span>
-        </div>
-      </div>
-
-      <div class="header-actions">
-        <button id="logsBtn" class="icon-ghost" type="button" aria-label="Background logs" title="Background logs">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 17l6-6-6-6"></path>
-            <path d="M12 19h8"></path>
-          </svg>
-        </button>
-        <button id="manageBtn" class="icon-ghost" type="button" aria-label="Manage accounts" title="Manage accounts">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-            <circle cx="9" cy="7" r="4"></circle>
-            <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-            <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-          </svg>
-        </button>
-        <button id="settingsBtn" class="icon-ghost" type="button" aria-label="Settings" title="Settings">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
-        </button>
-      </div>
-    </header>
-
-    <!-- ==================== Account card ==================== -->
-    <section class="card account-card">
-      <div class="account-picker" id="account_picker">
-        <button class="account-trigger" id="account_trigger" type="button" aria-haspopup="listbox" aria-expanded="false" disabled>
-          <span class="avatar" id="current_avatar" aria-hidden="true">?</span>
-          <span class="account-info">
-            <span class="account-name" id="current_label">No account</span>
-            <span class="account-meta" id="current_meta">Loading…</span>
-          </span>
-          <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="6 9 12 15 18 9"></polyline>
-          </svg>
-        </button>
-        <div class="account-menu" id="account_menu" role="listbox" hidden></div>
-      </div>
-    </section>
-
-    <!-- ==================== Run controls ==================== -->
-    <section class="run-card" aria-label="Run controls">
-      <div class="run-toolbar">
-        <span class="section-kicker">Run</span>
-        <button id="stop_btn" class="stop-btn" type="button" onclick="stop_bot()" disabled aria-label="Stop the current run">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"></rect></svg>
-          <span class="stop-label">Stop</span>
-        </button>
-      </div>
-
-      <div class="run-actions">
-        <article class="run-mode run-mode-single">
-          <button id="start_btn" class="run-mode-main" type="button" onclick="start_bot()" disabled>
-            <span class="run-icon" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20"></polygon></svg></span>
-            <span class="run-copy"><span class="btn-label">Start run</span><span>for selected account</span></span>
-          </button>
-          <label class="run-mode-option toggle-row" title="Skip searches; only complete the daily Rewards tasks">
-            <span class="option-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M8 3v4M16 3v4M7 12h10M9 16h2M14 16h1"></path></svg></span>
-            <span class="toggle-copy"><span>Daily tasks only</span><small>Skip PC and Mobile searches</small></span>
-            <input type="checkbox" id="dailyOnlyToggle">
-          </label>
-        </article>
-
-        <article class="run-mode run-mode-batch">
-          <button id="batch_run_btn" class="run-mode-main" type="button" onclick="start_all_accounts()" disabled>
-            <span class="run-icon" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20"></polygon></svg></span>
-            <span class="run-copy"><span class="batch-btn-label">Run all accounts</span><span class="batch-account-status"><i></i><span id="batch_account_name">Ready to start</span></span></span>
-          </button>
-          <div class="batch-progress" id="batch_progress" hidden><span id="batch_progress_text" aria-live="polite"></span><span class="batch-eta" id="batch_eta" hidden></span></div>
-          <label class="run-mode-option toggle-row" title="Only applies to Run all accounts; searches always use each account's saved schedule">
-            <span class="option-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M8 3v4M16 3v4M7 12h10M9 16h2M14 16h1"></path></svg></span>
-            <span class="toggle-copy"><span>Include Daily tasks</span><small>Run Daily Set and earn tasks</small></span>
-            <input type="checkbox" id="batchDailyTasksToggle">
-          </label>
-        </article>
-      </div>
-
-      <div class="run-settings" aria-label="Search settings">
-        <label class="search-count" title="Desktop searches (0 to 130)">
-          <span class="option-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg></span>
-          <span><small>PC</small><input type="number" id="count_pc" value="30" min="0" max="130" inputmode="numeric" aria-label="PC searches"></span>
-        </label>
-        <label class="search-count" title="Mobile searches (0 to 99)">
-          <span class="option-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="3" width="10" height="18" rx="2"></rect><path d="M10 18h4"></path></svg></span>
-          <span><small>Mobile</small><input type="number" id="count_mobile" value="20" min="0" max="99" inputmode="numeric" aria-label="Mobile searches"></span>
-        </label>
-        <button id="browser_visibility_btn" class="browser-visibility-btn" type="button"
-                aria-pressed="false" aria-label="Browser visible" title="Browser visible">
-          <span class="ender-eye" aria-hidden="true">
-            <svg class="eye-open" viewBox="0 0 24 24"><path d="M3 12 7 7h10l4 5-4 5H7z"/><path d="M9 12 12 9l3 3-3 3z"/></svg>
-            <svg class="eye-hidden" viewBox="0 0 24 24"><path d="M3 12 7 7h10l4 5-4 5H7z"/><path d="m5 5 14 14"/><path d="m9 12 3-3 3 3"/></svg>
-          </span>
-          <span class="toggle-copy"><span id="browser_visibility_label">Browser visible</span><small id="browser_visibility_hint">Click to hide it during runs</small></span>
-        </button>
-      </div>
-    </section>
-
-    <!-- ==================== Dashboard metrics ==================== -->
-    <section class="stats-card" id="stats_card" role="button" tabindex="0"
-             title="Open the statistics dashboard" onclick="show_stats()"
-             onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); show_stats(); }">
-      <div class="stats-tiles">
-        <article class="metric-card metric-total">
-          <span class="metric-icon" aria-hidden="true">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4H4v4a4 4 0 0 0 4 4M17 4h3v4a4 4 0 0 1-4 4M8 4h8v7a4 4 0 0 1-8 0z"></path></svg>
-          </span>
-          <span class="metric-copy">
-            <span class="metric-label" id="stat_total_label">Total points</span>
-            <span class="metric-value stat-value" id="stat_total">—</span>
-            <span class="metric-note">Microsoft Rewards balance</span>
-          </span>
-          <span class="metric-decor" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 9 9 13 13 20 6"></polyline><polyline points="15 6 20 6 20 11"></polyline></svg>
-          </span>
-        </article>
-        <article class="metric-card metric-session">
-          <span class="metric-icon" aria-hidden="true">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-1.7 13.79A5 5 0 1 0 16.9 21 7 7 0 0 0 12 2z"></path><path d="M9.5 16.5c.4-2.6 1.8-4.9 4.2-6.9.4 2.5-.5 4.9-2.8 7.1"></path></svg>
-          </span>
-          <span class="metric-copy">
-            <span class="metric-label">Earned last run</span>
-            <span class="metric-value stat-value" id="stat_session">—</span>
-            <span class="metric-note">Latest completed run</span>
-          </span>
-          <span class="metric-decor" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"></rect><path d="M8 3v4M16 3v4M8 12h2M14 12h2M8 16h2"></path></svg>
-          </span>
-        </article>
-      </div>
-    </section>
-
-    <!-- ==================== Activity log ==================== -->
-    <section class="activity-card" id="activity_card" role="button" tabindex="0"
-             aria-label="Open activity history" title="Open activity history"
-             onclick="open_history_from_activity(event)"
-             onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open_history_from_activity(event); }">
-      <div id="log_area" class="activity-feed"></div>
-    </section>
-
-    <div class="status-row" aria-live="polite">
-      <span class="dot" id="dot"></span>
-      <span id="status_text">Loading…</span>
-      <span class="status-divider" id="coffee_break_divider" hidden aria-hidden="true"></span>
-      <span class="coffee-break-indicator" id="coffee_break_indicator" hidden>
-        <span class="coffee-break-copy"><span id="coffee_break_label">Coffee break</span><time id="coffee_break_text">—</time></span>
-        <span class="coffee-break-track" id="coffee_break_track" role="progressbar" aria-label="Coffee break progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="coffee_break_progress"></span></span>
-      </span>
-    </div>
-
-    <footer class="app-footer">
-      AutoRewarder by <a href="#" id="repo_link" onclick="pywebview.api.open_link('https://github.com/safarsin/AutoRewarder'); return false;">safarsin</a>
-    </footer>
-
-  </main>
-
-  <!-- ==================== Empty state (first launch) ==================== -->
-  <div id="empty_state" class="empty-overlay" hidden>
-    <div class="empty-card">
-      <div class="empty-illu" aria-hidden="true">
-        <svg width="96" height="96" viewBox="0 0 96 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="14" y="22" width="68" height="44" rx="4" fill="var(--surface-2)"></rect>
-          <line x1="8" y1="70" x2="88" y2="70"></line>
-          <line x1="38" y1="70" x2="58" y2="70" stroke-width="3" stroke="var(--surface-2)"></line>
-          <circle cx="48" cy="42" r="11" fill="var(--accent-soft)" stroke="var(--accent)"></circle>
-          <line x1="48" y1="36" x2="48" y2="48" stroke="var(--accent)"></line>
-          <line x1="42" y1="42" x2="54" y2="42" stroke="var(--accent)"></line>
-        </svg>
-      </div>
-      <h2 class="empty-title">Welcome to AutoRewarder</h2>
-      <p class="empty-subtitle">Add your first Microsoft account to get started.</p>
-      <button id="empty_cta" class="primary-btn-lg" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-        Create your first account
+      <button class="hdr-ic hdr-logs" id="logsBtn" type="button" title="Background logs" aria-label="Background logs">
+        <svg viewBox="0 0 11 11" aria-hidden="true"><path d="M1 2h2v1H1zM2 3h2v1H2zM3 4h2v1H3zM4 5h2v1H4zM3 6h2v1H3zM2 7h2v1H2zM1 8h2v1H1zM6 8h4v1H6z"/></svg>
       </button>
-    </div>
+      <button class="hdr-ic hdr-acc" id="manageBtn" type="button" title="Accounts" aria-label="Accounts">
+        <svg viewBox="0 0 11 11" aria-hidden="true"><path d="M2 1h3v3H2zM1 5h5v4H1zM7 2h2v2H7zM7 5h3v3H7z"/></svg>
+      </button>
+      <button class="hdr-ic hdr-set" id="settingsBtn" type="button" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 11 11" aria-hidden="true"><path d="M4 0h3v2h2v2h2v3H9v2H7v2H4V9H2V7H0V4h2V2h2zM4 4v3h3V4z" fill-rule="evenodd"/></svg>
+      </button>
+
+      <!-- Hero points button -> opens Statistics -->
+      <section class="points-hero" id="stats_card">
+        <button id="points_btn" class="points-btn" type="button" onclick="show_stats()" aria-label="Open statistics">
+          <b class="px" id="stat_total">—</b>
+          <span class="points-sub"><span id="stat_total_label">total points</span>, <i id="stat_session">loading…</i></span>
+        </button>
+      </section>
+
+      <!-- Account pillars (pages of 8) -->
+      <nav class="pillars-layer" id="pillars_layer" aria-label="Accounts"></nav>
+      <button class="page-arrow page-prev px" id="page_prev_btn" type="button" aria-label="Previous accounts page" hidden>&lt;</button>
+      <button class="page-arrow page-next px" id="page_next_btn" type="button" aria-label="Next accounts page" hidden>&gt;</button>
+      <span class="page-ind" id="page_indicator" hidden></span>
+
+      <!-- Dual End-Portal Run Actions -->
+      <button class="portal-btn portal-one" id="start_btn" type="button" onclick="start_bot()">
+        <b class="px btn-label">Start run</b>
+        <small id="portal_who">No account</small>
+      </button>
+      <button class="portal-btn portal-all" id="batch_run_btn" type="button" onclick="start_all_accounts()" title="Uses each account's saved schedule counts">
+        <b class="px batch-btn-label">Run all</b>
+        <small id="portal_cnt">0 ready · uses saved schedules</small>
+      </button>
+
+      <!-- Three Chibi Eye-of-Ender switches (role=switch, aria-checked) -->
+      <button class="scene-tg tg-daily-only" id="dailyOnlyToggle" type="button" role="switch" aria-checked="false">
+        <b>Daily tasks only</b>
+        <small>Skips PC and Mobile</small>
+      </button>
+      <button class="scene-tg tg-batch-daily" id="batchDailyTasksToggle" type="button" role="switch" aria-checked="false">
+        <b>Include Daily tasks</b>
+        <small>Adds Daily Set to batch</small>
+      </button>
+      <button class="scene-tg tg-browser" id="browser_visibility_btn" type="button" role="switch" aria-checked="false" aria-label="Show browser during runs">
+        <b id="browser_visibility_label">Browser hidden</b>
+        <small id="browser_visibility_hint">Open eye to watch runs</small>
+      </button>
+
+      <!-- Typed & stepped search counts (PC 0-130, Mobile 0-99) -->
+      <div class="scene-ct ct-pc" id="ct_pc_wrap">
+        <button type="button" class="ct-step" data-target="count_pc" data-delta="-1" aria-label="Fewer PC searches">−</button>
+        <input type="number" id="count_pc" class="ct-input px" min="0" max="130" value="30" aria-label="PC search count">
+        <button type="button" class="ct-step" data-target="count_pc" data-delta="1" aria-label="More PC searches">+</button>
+        <span class="ct-lbl">PC</span>
+      </div>
+      <div class="scene-ct ct-mob" id="ct_mob_wrap">
+        <button type="button" class="ct-step" data-target="count_mobile" data-delta="-1" aria-label="Fewer Mobile searches">−</button>
+        <input type="number" id="count_mobile" class="ct-input px" min="0" max="99" value="20" aria-label="Mobile search count">
+        <button type="button" class="ct-step" data-target="count_mobile" data-delta="1" aria-label="More Mobile searches">+</button>
+        <span class="ct-lbl">Mobile</span>
+      </div>
+
+      <!-- Activity log (selectable, links work natively; click opens History) -->
+      <section class="scene-log-wrap" id="activity_card" onclick="open_history_from_activity(event)">
+        <div id="log_area" class="scene-log" role="log" aria-live="polite" aria-label="Activity log"></div>
+      </section>
+      <button id="open_history_btn" class="log-hist-btn px" type="button" onclick="show_history()" aria-label="Open run history" title="Open run history">History</button>
+
+      <!-- Status row + Batch progress + Coffee break + Stop -->
+      <div class="scene-status" aria-live="polite">
+        <span class="status-dot" id="dot"></span>
+        <span id="status_text">Loading…</span>
+        <span class="batch-progress-inline" id="batch_progress" hidden>
+          <span class="batch-progress-main"><span id="batch_progress_text"></span> · <span id="batch_account_name"></span></span>
+          <span id="batch_eta" hidden></span>
+        </span>
+        <span class="cb-wrap" id="coffee_break_divider" hidden aria-hidden="true">·</span>
+        <span class="cb-wrap" id="coffee_break_indicator" hidden>
+          <span id="coffee_break_label">Coffee break</span>
+          <time id="coffee_break_text">—</time>
+          <span class="cb-track" id="coffee_break_track" role="progressbar" aria-label="Coffee break progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span id="coffee_break_progress"></span>
+          </span>
+        </span>
+      </div>
+      <button id="stop_btn" class="scene-stop px" type="button" onclick="stop_bot()" disabled>
+        <span class="stop-label">Stop</span>
+      </button>
+
+      <!-- Empty state (first launch) -->
+      <div class="empty-overlay" id="empty_state" hidden>
+        <canvas id="empty_dragon" width="26" height="20" aria-hidden="true"></canvas>
+        <h2 class="px">Welcome to Outer Islands</h2>
+        <p>Add your first Microsoft Rewards account to raise a pillar here.</p>
+        <button id="empty_cta" class="slab-btn go" type="button">Add account</button>
+      </div>
+    </main>
   </div>
 
-  <!-- ==================== Settings modal ==================== -->
-  <div id="settings_modal" class="modal-backdrop" hidden>
-    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="settings_modal_title">
-      <div class="modal-header">
-        <h3 id="settings_modal_title" class="modal-title">Settings</h3>
-        <button id="settingsModalClose" class="icon-ghost" type="button" aria-label="Close">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+  <!-- ==================== Settings overlay (windows-v1.html) ==================== -->
+  <div class="modal-backdrop" id="settings_modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings_title">
+    <div class="win-overlay settings-win">
+      <canvas id="settings_bg" class="ov-bg" width="320" height="400" aria-hidden="true"></canvas>
+      <h2 class="ov-title px" id="settings_title">Settings</h2>
+      <button class="ov-close" id="settingsModalClose" type="button" aria-label="Close settings">
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1h2v1h1v1h2V2h1V1h2v2H8v1H7v2h1v1h1v2H7V8H6V7H4v1H3v1H1V7h1V6h1V4H2V3H1z"/></svg>
+      </button>
+
+      <div class="chorus-nav" id="settings_nav" role="tablist" aria-label="Settings sections">
+        <button type="button" role="tab" aria-selected="true" data-sec="0" class="on">General</button>
+        <button type="button" role="tab" aria-selected="false" data-sec="1">Daily tasks</button>
+        <button type="button" role="tab" aria-selected="false" data-sec="2">Search pace</button>
+        <button type="button" role="tab" aria-selected="false" data-sec="3">Run all</button>
+        <button type="button" role="tab" aria-selected="false" data-sec="4">Search terms</button>
+        <button type="button" role="tab" aria-selected="false" data-sec="5">Schedules</button>
       </div>
-      <div class="modal-body">
 
-        <section class="settings-group">
-          <div class="settings-group-title">General</div>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Enable Background Auto-Run</div>
-              <div class="settings-row-hint" id="startup_hint">Automatically run AutoRewarder in the background at each account's scheduled time.</div>
+      <div class="ov-scroll settings-body scroll-void" id="settings_body">
+        <!-- Section 0: General -->
+        <section class="set-sec" data-sec="0" role="tabpanel">
+          <h3 class="px">General</h3>
+          <div class="set-row settings-row">
+            <div>
+              <label for="startupToggle"><b>Background auto-run</b></label>
+              <small id="startup_hint">Automatically run AutoRewarder in the background at each account's scheduled time.</small>
             </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="startupToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Close to tray</div>
-              <div class="settings-row-hint">Clicking X minimizes to the system tray instead of quitting. Takes effect on next launch.</div>
+            <label class="eye-chk"><input type="checkbox" id="startupToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
+          <div class="set-row settings-row">
+            <div>
+              <label for="closeToTrayToggle"><b>Close to tray</b></label>
+              <small>X hides the app in the tray instead of quitting. Applies from the next start.</small>
             </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="closeToTrayToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Show automation cursor</div>
-              <div class="settings-row-hint">Draw a red dot where the bot moves the mouse. It is added to the page itself, where Bing's scripts can see it, so leave it off unless you're watching a run.</div>
+            <label class="eye-chk"><input type="checkbox" id="closeToTrayToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
+          <div class="set-row settings-row">
+            <div>
+              <label for="showCursorToggle"><b>Show automation cursor</b></label>
+              <small>Draws a red dot where the bot moves the mouse. Bing can see it, so keep it off unless you are watching.</small>
             </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="showCursorToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
+            <label class="eye-chk"><input type="checkbox" id="showCursorToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
+          <p class="set-note set-project-link">
+            <a href="https://github.com/safarsin/AutoRewarder" id="githubLink" class="inline-link">AutoRewarder on GitHub</a>
+          </p>
         </section>
 
-        <section class="settings-group">
-          <div class="settings-group-title">Daily tasks</div>
-          <p class="settings-group-hint">Choose which Rewards tasks run, and when. The Force options run a task again when its local status says it is already complete for today.</p>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Enable daily tasks</div>
-              <div class="settings-row-hint">Allow the Daily Set and More Activities to run.</div>
+        <!-- Section 1: Daily tasks -->
+        <section class="set-sec" data-sec="1" role="tabpanel" hidden>
+          <h3 class="px">Daily tasks</h3>
+          <div class="set-row settings-row">
+            <div>
+              <label for="enableDailyTasksToggle"><b>Daily tasks</b></label>
+              <small>Daily Set and More Activities.</small>
             </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="enableDailyTasksToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Enable visual search</div>
-              <div class="settings-row-hint">Allow the visual search to run, with or without daily tasks.</div>
-            </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="enableVisualSearchToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Daily Set first</div>
-              <div class="settings-row-hint">Run the Daily Set and More Activities before the PC searches instead of after.</div>
-            </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="dailyFirstToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
-          <div class="settings-row">
-            <label class="settings-row-text" for="forceDailyToggle">
-              <div class="settings-row-label">Force daily tasks</div>
-              <div class="settings-row-hint">Run the Daily Set and More Activities again. Completed cards are still skipped.</div>
-            </label>
-            <span class="toggle-compact">
-              <input type="checkbox" id="forceDailyToggle">
-              <label class="force-task-light" for="forceDailyToggle" aria-label="Force daily tasks">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.9.7-1.5 1.7-1.5 2.8h-4c0-1.1-.6-2.1-1.5-2.8Z"></path><path d="M12 2v1M4.9 4.9l.7.7M19.1 4.9l-.7.7M3 12h1M20 12h1"></path></svg>
-              </label>
-            </span>
+            <label class="eye-chk"><input type="checkbox" id="enableDailyTasksToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
           </div>
-          <div class="settings-row">
-            <label class="settings-row-text" for="forceVisualToggle">
-              <div class="settings-row-label">Force visual search</div>
-              <div class="settings-row-hint">Run visual search again with a different image.</div>
-            </label>
-            <span class="toggle-compact">
-              <input type="checkbox" id="forceVisualToggle">
-              <label class="force-task-light" for="forceVisualToggle" aria-label="Force visual search">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.9.7-1.5 1.7-1.5 2.8h-4c0-1.1-.6-2.1-1.5-2.8Z"></path><path d="M12 2v1M4.9 4.9l.7.7M19.1 4.9l-.7.7M3 12h1M20 12h1"></path></svg>
-              </label>
-            </span>
+          <div class="set-row settings-row">
+            <div>
+              <label for="enableVisualSearchToggle"><b>Visual search</b></label>
+              <small>Runs with or without Daily tasks.</small>
+            </div>
+            <label class="eye-chk"><input type="checkbox" id="enableVisualSearchToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
+          <div class="set-row settings-row">
+            <div>
+              <label for="dailyFirstToggle"><b>Daily Set first</b></label>
+              <small>Before the PC searches instead of after.</small>
+            </div>
+            <label class="eye-chk"><input type="checkbox" id="dailyFirstToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
+          <div class="set-row settings-row">
+            <div>
+              <label for="forceDailyToggle"><b>Force Daily tasks</b></label>
+              <small>Run again even if today is already done. Saves with Save.</small>
+            </div>
+            <label class="eye-chk"><input type="checkbox" id="forceDailyToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
+          <div class="set-row settings-row">
+            <div>
+              <label for="forceVisualToggle"><b>Force visual search</b></label>
+              <small>Run again today with a different image. Saves with Save.</small>
+            </div>
+            <label class="eye-chk"><input type="checkbox" id="forceVisualToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
           </div>
         </section>
 
-        <section class="settings-group">
-          <div class="settings-group-title">Search pace</div>
-          <p class="settings-group-hint">Random wait between searches on a manual run. Scheduled runs and Advanced Scheduling keep the default 4–10 s.</p>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Random pauses between searches</div>
-              <div class="settings-row-hint">Now and then wait 15–60 s, or 1.5–4 min, before the next search, on top of coffee breaks. Applies to every run.</div>
-            </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="randomPausesToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
+        <!-- Section 2: Search pace -->
+        <section class="set-sec" data-sec="2" role="tabpanel" hidden>
+          <h3 class="px">Search pace</h3>
+          <p class="set-note">Wait between searches on a manual run (0–1800 s). Scheduled runs use 4 to 10 seconds.</p>
           <div class="form-grid-2">
-            <div class="form-field">
-              <label for="searchDelayMin">Minimum delay (seconds)</label>
-              <input type="number" id="searchDelayMin" min="0" max="1800" step="0.5" inputmode="decimal" placeholder="4">
+            <label class="form-field" for="searchDelayMin">Shortest wait (s)
+              <input id="searchDelayMin" class="pixel-input num-px" type="number" min="0" max="1800" step="0.5" value="4">
+            </label>
+            <label class="form-field" for="searchDelayMax">Longest wait (s)
+              <input id="searchDelayMax" class="pixel-input num-px" type="number" min="0" max="1800" step="0.5" value="10">
+            </label>
+          </div>
+          <div class="set-row settings-row">
+            <div>
+              <label for="randomPausesToggle"><b>Random pauses</b></label>
+              <small>Sometimes waits 15 to 60 seconds, or up to 4 minutes, before the next search.</small>
             </div>
-            <div class="form-field">
-              <label for="searchDelayMax">Maximum delay (seconds)</label>
-              <input type="number" id="searchDelayMax" min="0" max="1800" step="0.5" inputmode="decimal" placeholder="10">
-            </div>
+            <label class="eye-chk"><input type="checkbox" id="randomPausesToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
           </div>
         </section>
 
-        <section class="settings-group">
-          <div class="settings-group-title">Run all accounts pacing</div>
-          <p class="settings-group-hint">Space accounts out like a person would, instead of running them back to back in the same order with the same counts every day.</p>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Humanize batch runs</div>
-              <div class="settings-row-hint">Turn off to run every account immediately, in list order, with exact counts.</div>
+        <!-- Section 3: Run all -->
+        <section class="set-sec" data-sec="3" role="tabpanel" hidden>
+          <h3 class="px">Run all</h3>
+          <div class="set-row settings-row">
+            <div>
+              <label for="batchPacingToggle"><b>Humanize batch runs</b></label>
+              <small>Off runs every account back to back in list order with exact counts.</small>
             </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="batchPacingToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
+            <label class="eye-chk"><input type="checkbox" id="batchPacingToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
           <div id="batch_pacing_fields" class="batch-pacing-fields">
-            <label class="settings-row">
-              <div class="settings-row-text">
-                <div class="settings-row-label">Shuffle account order</div>
-                <div class="settings-row-hint">Run the accounts in a different order on every batch.</div>
+            <div class="set-row settings-row">
+              <div>
+                <label for="batchShuffleToggle"><b>Shuffle account order</b></label>
+                <small>A different order every time.</small>
               </div>
-              <span class="toggle-compact">
-                <input type="checkbox" id="batchShuffleToggle">
-                <span class="toggle-pill"></span>
-              </span>
-            </label>
-            <label class="settings-row">
-              <div class="settings-row-text">
-                <div class="settings-row-label">Mix PC and Mobile order</div>
-                <div class="settings-row-hint">Some accounts start on Mobile. Daily tasks still run with the PC searches.</div>
-              </div>
-              <span class="toggle-compact">
-                <input type="checkbox" id="batchPhaseOrderToggle">
-                <span class="toggle-pill"></span>
-              </span>
-            </label>
-            <div class="form-grid-2">
-              <div class="form-field">
-                <label for="batchGapMin">Pause between accounts, min (minutes)</label>
-                <input type="number" id="batchGapMin" min="0" max="240" step="0.5" inputmode="decimal" placeholder="4">
-              </div>
-              <div class="form-field">
-                <label for="batchGapMax">Pause between accounts, max (minutes)</label>
-                <input type="number" id="batchGapMax" min="0" max="240" step="0.5" inputmode="decimal" placeholder="15">
-              </div>
-              <div class="form-field">
-                <label for="batchPhaseGapMin">Pause between PC and Mobile, min (seconds)</label>
-                <input type="number" id="batchPhaseGapMin" min="0" max="1800" step="5" inputmode="decimal" placeholder="30">
-              </div>
-              <div class="form-field">
-                <label for="batchPhaseGapMax">Pause between PC and Mobile, max (seconds)</label>
-                <input type="number" id="batchPhaseGapMax" min="0" max="1800" step="5" inputmode="decimal" placeholder="180">
-              </div>
-              <div class="form-field">
-                <label for="batchCountVariance">Extra searches, up to (%)</label>
-                <input type="number" id="batchCountVariance" min="0" max="50" step="1" inputmode="numeric" placeholder="15">
-              </div>
+              <label class="eye-chk"><input type="checkbox" id="batchShuffleToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
             </div>
-            <p class="form-hint">Each account's counts are a minimum: a batch adds a random number of searches on top, up to this percentage, so the totals change from day to day.</p>
+            <div class="set-row settings-row">
+              <div>
+                <label for="batchPhaseOrderToggle"><b>Mix PC and Mobile order</b></label>
+                <small>Some accounts start on Mobile.</small>
+              </div>
+              <label class="eye-chk"><input type="checkbox" id="batchPhaseOrderToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+            </div>
+            <div class="form-grid-2">
+              <label class="form-field" for="batchGapMin">Account pause min (m)
+                <input id="batchGapMin" class="pixel-input num-px" type="number" min="0" max="240" step="0.5" value="4">
+              </label>
+              <label class="form-field" for="batchGapMax">Account pause max (m)
+                <input id="batchGapMax" class="pixel-input num-px" type="number" min="0" max="240" step="0.5" value="15">
+              </label>
+              <label class="form-field" for="batchPhaseGapMin">Device pause min (s)
+                <input id="batchPhaseGapMin" class="pixel-input num-px" type="number" min="0" max="1800" step="5" value="30">
+              </label>
+              <label class="form-field" for="batchPhaseGapMax">Device pause max (s)
+                <input id="batchPhaseGapMax" class="pixel-input num-px" type="number" min="0" max="1800" step="5" value="180">
+              </label>
+              <label class="form-field" for="batchCountVariance">Extra searches (%)
+                <input id="batchCountVariance" class="pixel-input num-px" type="number" min="0" max="50" value="15">
+              </label>
+            </div>
           </div>
         </section>
 
-        <section class="settings-group">
-          <div class="settings-group-title">Search terms</div>
-          <label class="settings-row">
-            <div class="settings-row-text">
-              <div class="settings-row-label">Generate search terms with AI (LLM)</div>
-              <div class="settings-row-hint">Use your own LLM API key to generate fresh queries in your language on each run. Falls back to the built-in list if generation fails.</div>
+        <!-- Section 4: Search terms -->
+        <section class="set-sec" data-sec="4" role="tabpanel" hidden>
+          <h3 class="px">Search terms</h3>
+          <div class="set-row settings-row">
+            <div>
+              <label for="llmToggle"><b>Write search terms with AI</b></label>
+              <small>Uses your own API key. Falls back to the built-in list if it fails.</small>
             </div>
-            <span class="toggle-compact">
-              <input type="checkbox" id="llmToggle">
-              <span class="toggle-pill"></span>
-            </span>
-          </label>
-
+            <label class="eye-chk"><input type="checkbox" id="llmToggle"><canvas width="15" height="15" aria-hidden="true"></canvas></label>
+          </div>
           <div id="llm_fields" class="llm-fields">
             <div class="form-grid-2">
-              <div class="form-field">
-                <label for="llmProvider">Provider</label>
-                <select id="llmProvider">
+              <label class="form-field" for="llmProvider">Provider
+                <select id="llmProvider" class="pixel-select">
+                  <option value="gemini">Google Gemini</option>
                   <option value="openai">OpenAI</option>
                   <option value="anthropic">Anthropic</option>
-                  <option value="gemini">Google Gemini</option>
                   <option value="openai-compatible">OpenAI-compatible</option>
                 </select>
-              </div>
-              <div class="form-field">
-                <label for="llmModel">Model</label>
-                <input type="text" id="llmModel" placeholder="Default for provider" autocomplete="off" spellcheck="false">
-              </div>
+              </label>
+              <label class="form-field" for="llmModel">Model
+                <input id="llmModel" class="pixel-input" type="text" placeholder="Default for provider">
+              </label>
+              <label class="form-field" id="llm_base_url_field" for="llmBaseUrl" hidden>Base URL
+                <input id="llmBaseUrl" class="pixel-input" type="url" placeholder="https://host/v1">
+              </label>
+              <label class="form-field" for="llmApiKey">API key
+                <input id="llmApiKey" class="pixel-input" type="password" autocomplete="off">
+              </label>
+              <label class="form-field" for="llmLocale">Language
+                <input id="llmLocale" class="pixel-input" type="text" value="auto">
+              </label>
             </div>
-            <div class="form-field" id="llm_base_url_field" hidden>
-              <label for="llmBaseUrl">Base URL</label>
-              <input type="url" id="llmBaseUrl" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
-            </div>
-            <div class="form-grid-2">
-              <div class="form-field">
-                <label for="llmApiKey">API key</label>
-                <input type="password" id="llmApiKey" placeholder="Your own API key" autocomplete="off" spellcheck="false">
-              </div>
-              <div class="form-field">
-                <label for="llmLocale">Language</label>
-                <input type="text" id="llmLocale" placeholder="auto" autocomplete="off" spellcheck="false">
-              </div>
-            </div>
-            <p class="form-hint" id="llm_locale_hint">Leave "auto" to follow your system language, or enter a locale like fr-FR.</p>
-            <p class="form-hint">Your API key is stored locally in settings.json (plain text). Requests only send a prompt asking for queries — no personal data.</p>
+            <p class="set-note" id="llm_locale_hint">Leave "auto" to follow your system, or enter a locale like fr-FR.</p>
           </div>
+          <p class="set-note">The key is stored on this PC as plain text. Requests only ask for search terms, no personal data.</p>
         </section>
 
-        <section class="settings-group">
-          <div class="settings-group-title">Scheduled runs</div>
-          <p class="settings-group-hint">
-            One schedule per account. Each run fires at a random minute inside its window for a natural look.
-          </p>
-          <div id="schedule_accounts_list" class="schedule-accounts-list"></div>
-          <div id="schedule_empty" class="accounts-empty" hidden>
-            No accounts yet. Add one first to schedule a run.
-          </div>
+        <!-- Section 5: Schedules -->
+        <section class="set-sec" data-sec="5" role="tabpanel" hidden>
+          <h3 class="px">Schedules</h3>
+          <p class="set-note">One schedule per account. Accounts that start together run one after another.</p>
+          <div id="schedule_accounts_list"></div>
+          <p class="set-note" id="schedule_empty" hidden>No accounts yet. Add one first to configure a schedule.</p>
         </section>
-
       </div>
-      <div class="modal-footer">
-        <button id="settingsCancel" class="btn-secondary" type="button">Cancel</button>
-        <button id="settingsSave" class="btn-primary" type="button">Save</button>
+
+      <div class="ov-footer">
+        <button id="settingsCancel" class="slab-btn" type="button">Cancel</button>
+        <button id="settingsSave" class="slab-btn go" type="button">Save</button>
       </div>
     </div>
   </div>
 
-  <!-- ==================== Accounts management modal ==================== -->
-  <div id="accounts_modal" class="modal-backdrop" hidden>
-    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="accounts_modal_title">
-      <div class="modal-header">
-        <h3 id="accounts_modal_title" class="modal-title">Your accounts</h3>
-        <button id="accountsModalClose" class="icon-ghost" type="button" aria-label="Close">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <ul id="accounts_list" class="accounts-list"></ul>
-        <button id="addAccountBtn" class="secondary-btn" type="button">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-          Add account
-        </button>
+  <!-- ==================== Accounts overlay (windows-v1.html) ==================== -->
+  <div class="modal-backdrop" id="accounts_modal" hidden role="dialog" aria-modal="true" aria-labelledby="accounts_title">
+    <div class="win-overlay accounts-win">
+      <canvas id="accounts_bg" class="ov-bg" width="320" height="400" aria-hidden="true"></canvas>
+      <h2 class="ov-title px" id="accounts_title">Your accounts</h2>
+      <button class="ov-close" id="accountsModalClose" type="button" aria-label="Close accounts">
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1h2v1h1v1h2V2h1V1h2v2H8v1H7v2h1v1h1v2H7V8H6V7H4v1H3v1H1V7h1V6h1V4H2V3H1z"/></svg>
+      </button>
+      <ul class="ov-scroll accounts-list scroll-void" id="accounts_list"></ul>
+      <div class="ov-footer ov-footer-center">
+        <button id="addAccountBtn" class="slab-btn go" type="button">Add account</button>
       </div>
     </div>
   </div>
 
-  <!-- ==================== Toast container ==================== -->
-  <div id="toast_container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
-
-  <!-- ==================== Generic modal ==================== -->
-  <div id="app_modal" class="modal-backdrop" hidden>
-    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal_title">
-      <div class="modal-header">
-        <h3 id="modal_title" class="modal-title">Title</h3>
-      </div>
-      <div class="modal-body">
-        <p id="modal_message" class="modal-message"></p>
-        <input id="modal_input" class="modal-input" type="text" hidden>
-      </div>
-      <div class="modal-footer">
-        <button id="modal_cancel" class="btn-secondary" type="button">Cancel</button>
-        <button id="modal_confirm" class="btn-primary" type="button">OK</button>
+  <!-- ==================== Prompt / confirm modal ==================== -->
+  <div class="modal-backdrop" id="app_modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal_title">
+    <div class="prompt-slab">
+      <h3 class="px" id="modal_title"></h3>
+      <p id="modal_message"></p>
+      <input id="modal_input" class="pixel-input" type="text" hidden>
+      <div class="prompt-actions">
+        <button id="modal_cancel" class="slab-btn" type="button">Cancel</button>
+        <button id="modal_confirm" class="slab-btn go" type="button">OK</button>
       </div>
     </div>
   </div>
+
+  <!-- Toasts -->
+  <div id="toast_container" class="toast-container" aria-live="polite"></div>
 
   <script src="control-state.js"></script>
+  <script src="scene.js"></script>
   <script src="script.js"></script>
   <script src="settings.js"></script>
-
 </body>
 </html>

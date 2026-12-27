@@ -72,7 +72,14 @@ def _normalize(tag):
     if not lang.isalpha():
         return ""
 
+    if len(parts) >= 3 and len(parts[1]) == 4 and parts[1].isalpha() and parts[2]:
+        script = parts[1].title()
+        region = parts[2].upper()
+        return f"{lang}-{script}-{region}"
+
     if len(parts) > 1 and parts[1]:
+        if len(parts[1]) == 4 and parts[1].isalpha():
+            return f"{lang}-{parts[1].title()}"
         return f"{lang}-{parts[1].upper()}"
     return lang
 

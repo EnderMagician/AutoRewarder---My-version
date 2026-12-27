@@ -3,59 +3,93 @@
 <head>
   <meta charset="UTF-8">
   <title>Background Logs</title>
-
   <link rel="stylesheet" href="normalize.css">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="background_logs.css">
 </head>
 <body>
+  <canvas id="win_bg" class="win-bg" width="350" height="250" aria-hidden="true"></canvas>
 
   <main class="logs-shell">
     <header class="logs-header">
-      <div><p>Headless runner</p><h1>Background logs</h1></div>
-      <button id="logs_refresh" class="logs-refresh" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><polyline points="21 3 21 9 15 9"></polyline></svg>
-        Refresh
-      </button>
+      <h1 class="px">Background logs</h1>
+      <button id="logs_refresh" class="logs-refresh px" type="button">Refresh</button>
     </header>
-    <p class="logs-intro">Output from scheduled and headless runs, newest at the bottom (last 1000 lines).</p>
-    <section id="logs_panel" class="logs-panel" aria-live="polite">
+    <p class="logs-intro">Scheduled runs, newest at the bottom, last 1000 lines</p>
+    <section id="logs_panel" class="logs-panel scroll-void" aria-live="polite">
       <pre id="logs_content" class="logs-content">Loading…</pre>
     </section>
   </main>
 
+  <script src="scene.js"></script>
   <script>
     const logsContent = document.getElementById('logs_content');
     const logsPanel = document.getElementById('logs_panel');
     const refreshButton = document.getElementById('logs_refresh');
 
+    function paint_backdrop() {
+      if (!window.EndSprites) return;
+      const cv = document.getElementById('win_bg');
+      const g = cv.getContext('2d');
+      window.EndSprites.drawWindowSky(g, cv.width, cv.height, 41);
+      // Soft vertical fade band behind the text (stops above island, dragon & chorus).
+      const grad = g.createLinearGradient(0, 34, 0, 206);
+      grad.addColorStop(0, 'rgba(10, 6, 20, 0)');
+      grad.addColorStop(0.12, 'rgba(10, 6, 20, 0.68)');
+      grad.addColorStop(0.84, 'rgba(10, 6, 20, 0.68)');
+      grad.addColorStop(1, 'rgba(10, 6, 20, 0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 34, cv.width, 172);
+      window.EndSprites.island(g, 175, 224, 340, 34, 12);
+      window.EndSprites.chorus(g, 24, 223, 16, 4);
+      window.EndSprites.putDragon(g, 3, 300, 204, 1, true, 1);
+    }
+
+    function line_class(text) {
+      const low = text.toLowerCase();
+      if (low.includes('[error]') || low.includes('could not start') || low.includes('failed')) return 'r';
+      if (low.includes('[warning]') || low.includes('missing') || low.includes('skipped')) return 'a';
+      if (low.includes('finished') || low.includes('done') || low.includes('completed')) return 'g';
+      if (low.includes('waiting')) return 'd';
+      return '';
+    }
+
     function set_logs_message(message, className) {
       logsContent.className = 'logs-content' + (className ? ' ' + className : '');
-      logsContent.textContent = message;
+      logsContent.replaceChildren();
+      if (className) {
+        logsContent.textContent = message;
+        return;
+      }
+      String(message).split(/\r?\n/).forEach((line) => {
+        if (!line) return;
+        const div = document.createElement('div');
+        const k = line_class(line);
+        div.className = 'logs-line' + (k ? ' ' + k : '');
+        div.textContent = line;
+        logsContent.appendChild(div);
+      });
     }
 
     async function load_background_logs() {
       refreshButton.disabled = true;
-
-      const wasAtBottom =
-        logsPanel.scrollHeight - logsPanel.scrollTop - logsPanel.clientHeight < 24;
-
+      const wasAtBottom = logsPanel.scrollHeight - logsPanel.scrollTop - logsPanel.clientHeight < 24;
       try {
         const result = await pywebview.api.get_background_logs();
-
-        if (!result || result.ok !== true) {
-          const errorMessage =
-            result && result.error
-              ? result.error
-              : 'Could not load background logs.';
-
-          set_logs_message(errorMessage, 'logs-error');
+        if (typeof result === 'string') {
+          if (!result.trim()) set_logs_message('No background logs yet.', 'logs-empty');
+          else {
+            set_logs_message(result, '');
+            if (wasAtBottom) logsPanel.scrollTop = logsPanel.scrollHeight;
+          }
           return;
         }
-
-        if (!result.content) {
-          set_logs_message('No background logs yet.', 'logs-empty');
-        } else {
+        if (!result || result.ok !== true) {
+          set_logs_message((result && result.error) || 'Could not load background logs.', 'logs-error');
+          return;
+        }
+        if (!result.content) set_logs_message('No background logs yet.', 'logs-empty');
+        else {
           set_logs_message(result.content, '');
           if (wasAtBottom) logsPanel.scrollTop = logsPanel.scrollHeight;
         }
@@ -67,10 +101,9 @@
       }
     }
 
+    paint_backdrop();
     refreshButton.addEventListener('click', load_background_logs);
-
     window.addEventListener('pywebviewready', load_background_logs);
   </script>
-
 </body>
 </html>

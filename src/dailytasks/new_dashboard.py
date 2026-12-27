@@ -21,6 +21,8 @@ from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 
+from ..errors import is_browser_dead, short_error
+
 DASHBOARD_URL = "https://rewards.bing.com/dashboard"
 EARN_URL = "https://rewards.bing.com/earn"
 EXPECTED_DAILY_SET_COUNT = 3
@@ -378,7 +380,12 @@ class NewDashboardDailySet:
         try:
             raw = driver.execute_script(_EXTRACT_DAILY_SET_JS)
         except Exception as e:
-            self._log(f"[WARNING] Could not read new-dashboard data: {e}")
+            if is_browser_dead(e):
+                self._log(
+                    f"[WARNING] Browser stopped responding while reading daily set: {short_error(e)}"
+                )
+                raise
+            self._log(f"[WARNING] Could not read new-dashboard data: {short_error(e)}")
             return []
 
         if not isinstance(raw, list):
@@ -416,7 +423,10 @@ class NewDashboardDailySet:
         poll_counts = []
 
         for _ in range(max(1, attempts)):
-            items = self._read_items(driver)
+            try:
+                items = self._read_items(driver)
+            except Exception:
+                break
             poll_counts.append(len(items))
 
             if len(items) > len(best):
@@ -464,7 +474,12 @@ class NewDashboardDailySet:
         try:
             raw = driver.execute_script(_DOM_DAILY_SET_JS)
         except Exception as e:
-            self._log(f"[WARNING] Could not read new-dashboard DOM: {e}")
+            if is_browser_dead(e):
+                self._log(
+                    f"[WARNING] Browser stopped responding reading DOM: {short_error(e)}"
+                )
+                raise
+            self._log(f"[WARNING] Could not read new-dashboard DOM: {short_error(e)}")
             return []
         if not isinstance(raw, list):
             return []
@@ -476,7 +491,7 @@ class NewDashboardDailySet:
             info = driver.execute_script(_DIAG_JS)
             return info if isinstance(info, dict) else {}
         except Exception as e:
-            return {"error": str(e)[:120]}
+            return {"error": short_error(e, max_len=120)}
 
     # -- Clicking activities ---------------------------------------------------
 
@@ -652,14 +667,18 @@ class NewDashboardDailySet:
         except Exception as e:
             if stop_event is not None and stop_event.is_set():
                 return False
-            self._log(f"[WARNING] Card click failed: {str(e).splitlines()[0][:140]}")
+            self._log(f"[WARNING] Card click failed: {short_error(e, max_len=140)}")
             try:
-                for tab in list(driver.window_handles):
-                    if tab != main_tab:
+                handles = list(driver.window_handles)
+            except Exception:
+                handles = []
+            for tab in handles:
+                if tab != main_tab:
+                    try:
                         driver.switch_to.window(tab)
                         driver.close()
-            except Exception:
-                pass
+                    except Exception:
+                        pass
             try:
                 driver.switch_to.window(main_tab)
             except Exception:
@@ -715,7 +734,9 @@ class NewDashboardDailySet:
                         "return !!(window.__next_f || document.getElementById('dailyset'));"
                     )
                 )
-            except Exception:
+            except Exception as e:
+                if is_browser_dead(e):
+                    raise
                 return False
 
         try:
@@ -733,7 +754,9 @@ class NewDashboardDailySet:
                         "return !!document.querySelector(arguments[0]);", selector
                     )
                 )
-            except Exception:
+            except Exception as e:
+                if is_browser_dead(e):
+                    raise
                 return False
 
         try:
@@ -762,21 +785,21 @@ class NewDashboardDailySet:
             self._run_claim(driver, human, stop_event=stop_event)
         except Exception as e:
             if not (stop_event is not None and stop_event.is_set()):
-                self._log(f"[WARNING] Claim pass failed: {e}")
+                self._log(f"[WARNING] Claim pass failed: {short_error(e)}")
         if stop_event is not None and stop_event.is_set():
             return daily_ok
         try:
             self._run_more_activities(driver, human, stop_event=stop_event)
         except Exception as e:
             if not (stop_event is not None and stop_event.is_set()):
-                self._log(f"[WARNING] 'earn-page' pass failed: {e}")
+                self._log(f"[WARNING] 'earn-page' pass failed: {short_error(e)}")
         if stop_event is not None and stop_event.is_set():
             return daily_ok
         try:
             self._run_quests(driver, human, stop_event=stop_event)
         except Exception as e:
             if not (stop_event is not None and stop_event.is_set()):
-                self._log(f"[WARNING] Quest pass failed: {e}")
+                self._log(f"[WARNING] Quest pass failed: {short_error(e)}")
         return daily_ok
 
     def _find_visual_search_url(self, driver):
@@ -917,7 +940,9 @@ class NewDashboardDailySet:
             self._wait_ready(driver)
             time.sleep(random.uniform(1.5, 2.5))
         except Exception as e:
-            self._log(f"[WARNING] Could not open the dashboard to claim: {e}")
+            self._log(
+                f"[WARNING] Could not open the dashboard to claim: {short_error(e)}"
+            )
             return
 
         card, pending = self._find_claim_tile(driver)
@@ -936,7 +961,7 @@ class NewDashboardDailySet:
         except Exception as e:
             if stop_event is not None and stop_event.is_set():
                 return
-            self._log(f"[WARNING] Could not open the claim flyout: {e}")
+            self._log(f"[WARNING] Could not open the claim flyout: {short_error(e)}")
             return
 
         # Then click the panel's primary (brand) control — not the close
@@ -969,7 +994,7 @@ class NewDashboardDailySet:
         except Exception as e:
             if stop_event is not None and stop_event.is_set():
                 return
-            self._log(f"[WARNING] Could not click the claim button: {e}")
+            self._log(f"[WARNING] Could not click the claim button: {short_error(e)}")
 
     def _run_more_activities(self, driver, human, stop_event=None):
         """
@@ -980,7 +1005,7 @@ class NewDashboardDailySet:
         try:
             driver.get(EARN_URL)
         except Exception as e:
-            self._log(f"[WARNING] Could not open the earn page: {e}")
+            self._log(f"[WARNING] Could not open the earn page: {short_error(e)}")
             return
 
         self._wait_for(driver, "#moreactivities", timeout=15)
@@ -991,7 +1016,7 @@ class NewDashboardDailySet:
         try:
             items = driver.execute_script(_MORE_ACTIVITIES_JS)
         except Exception as e:
-            self._log(f"[WARNING] Could not read 'earn-page' cards: {e}")
+            self._log(f"[WARNING] Could not read 'earn-page' cards: {short_error(e)}")
             return
         if not isinstance(items, list) or not items:
             self._log("'earn-page': nothing to do.")
@@ -1020,12 +1045,18 @@ class NewDashboardDailySet:
                 section_id="moreactivities",
             ):
                 done += 1
+                self.last_totals["earn"] = self.last_totals.get("earn", 0) + 1
+                self.last_totals["attempted"] = self.last_totals.get("attempted", 0) + 1
                 continue
+            if stop_event is not None and stop_event.is_set():
+                break
             # Fallback: direct navigation (less likely to credit, but better than skip).
             self._log(f"[INFO] Falling back to direct navigation for '{title}'.")
             try:
                 driver.get(dest)
                 done += 1
+                self.last_totals["earn"] = self.last_totals.get("earn", 0) + 1
+                self.last_totals["attempted"] = self.last_totals.get("attempted", 0) + 1
                 time.sleep(random.uniform(2, 4))
                 try:
                     human.scroll_page()
@@ -1039,14 +1070,8 @@ class NewDashboardDailySet:
             except Exception as e:
                 if stop_event is not None and stop_event.is_set():
                     break
-                self._log(f"[WARNING] Failed to open '{title}': {e}")
+                self._log(f"[WARNING] Failed to open '{title}': {short_error(e)}")
 
-        if done:
-            # These opens aren't re-read/confirmed, so they count in their own
-            # `earn` bucket (and as attempts); `newly` stays reserved for
-            # verified daily-set completions.
-            self.last_totals["earn"] = self.last_totals.get("earn", 0) + done
-            self.last_totals["attempted"] = self.last_totals.get("attempted", 0) + done
         self._log(f"'earn-page': opened {done} activity(ies) this run.")
 
     def _run_quests(self, driver, human, stop_event=None):
@@ -1065,7 +1090,9 @@ class NewDashboardDailySet:
             driver.get(EARN_URL)
             self._wait_ready(driver)
         except Exception as e:
-            self._log(f"[WARNING] Could not open the earn page for quests: {e}")
+            self._log(
+                f"[WARNING] Could not open the earn page for quests: {short_error(e)}"
+            )
             return
 
         # Quest cards sit in a collapsible panel and stream in progressively.
@@ -1078,7 +1105,7 @@ class NewDashboardDailySet:
             try:
                 current = driver.execute_script(_QUESTS_JS) or []
             except Exception as e:
-                self._log(f"[WARNING] Could not read quests: {e}")
+                self._log(f"[WARNING] Could not read quests: {short_error(e)}")
                 return
             if isinstance(current, list) and len(current) > len(quests):
                 quests = current
@@ -1124,7 +1151,7 @@ class NewDashboardDailySet:
                 driver.get(url)
                 self._wait_ready(driver)
             except Exception as e:
-                self._log(f"[WARNING] Could not open quest '{title}': {e}")
+                self._log(f"[WARNING] Could not open quest '{title}': {short_error(e)}")
                 continue
 
             # The task list streams in after hydration; _wait_ready only gates on
@@ -1141,7 +1168,9 @@ class NewDashboardDailySet:
             try:
                 tasks = driver.execute_script(_QUEST_TASKS_JS)
             except Exception as e:
-                self._log(f"[WARNING] Could not read tasks for quest '{title}': {e}")
+                self._log(
+                    f"[WARNING] Could not read tasks for quest '{title}': {short_error(e)}"
+                )
                 continue
             if not isinstance(tasks, list) or not tasks:
                 self._log(
@@ -1164,22 +1193,20 @@ class NewDashboardDailySet:
                     driver, human, anchor, main_tab, stop_event, return_url=url
                 ):
                     opened += 1
-                    # Re-open the quest page so the next task's element can be
-                    # relocated fresh (the DOM re-renders after each click).
+                    self.last_totals["quests"] = self.last_totals.get("quests", 0) + 1
+                    self.last_totals["attempted"] = (
+                        self.last_totals.get("attempted", 0) + 1
+                    )
+                    # Re-open the quest page and wait for the task list to render.
                     try:
                         driver.get(url)
-                        self._wait_ready(driver)
+                        self._wait_for(
+                            driver, '[class*="rewardsTableAltBg"] h3', timeout=15
+                        )
                         time.sleep(random.uniform(1, 2))
                     except Exception:
                         pass
 
-        if opened:
-            # Unverified opens count in their own `quests` bucket (and as
-            # attempts); `newly` is reserved for verified completions.
-            self.last_totals["quests"] = self.last_totals.get("quests", 0) + opened
-            self.last_totals["attempted"] = (
-                self.last_totals.get("attempted", 0) + opened
-            )
         self._log(f"Quests: opened {opened} task(s) this run.")
 
     def _open_daily_set_activities(
@@ -1221,6 +1248,8 @@ class NewDashboardDailySet:
             ):
                 attempted += 1
                 continue
+            if stop_event is not None and stop_event.is_set():
+                break
 
             # Last resort if the card can't be located/clicked: navigate
             # directly (often won't credit, but better than skipping).
@@ -1241,7 +1270,7 @@ class NewDashboardDailySet:
             except Exception as e:
                 if stop_event is not None and stop_event.is_set():
                     break
-                self._log(f"[WARNING] Failed to open '{title}': {e}")
+                self._log(f"[WARNING] Failed to open '{title}': {short_error(e)}")
 
         return attempted
 
@@ -1482,7 +1511,9 @@ class NewDashboardDailySet:
 
                 except Exception as e:
                     verified = False
-                    self._log(f"[WARNING] Could not verify daily set progress: {e}")
+                    self._log(
+                        f"[WARNING] Could not verify daily set progress: {short_error(e)}"
+                    )
                     break
 
                 if not still_incomplete or attempt == max_attempts:
@@ -1524,5 +1555,5 @@ class NewDashboardDailySet:
             if stop_event is not None and stop_event.is_set():
                 self._log("New-dashboard daily set halted by Stop.")
                 return False
-            self._log(f"[ERROR] New-dashboard daily set failed: {e}")
+            self._log(f"[ERROR] New-dashboard daily set failed: {short_error(e)}")
             return False

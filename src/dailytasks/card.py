@@ -18,6 +18,7 @@ import time
 
 from selenium.webdriver.common.by import By
 
+from ..errors import is_browser_dead, short_error
 from .card_js import (
     CARD_COMPLETED_JS,
     CARD_DIAGNOSE_JS,
@@ -59,7 +60,9 @@ class RewardsCard:
         """
         try:
             return bool(self.driver.execute_script(CARD_VISIBLE_JS, card))
-        except Exception:
+        except Exception as e:
+            if is_browser_dead(e):
+                raise
             # If we can't tell, assume visible — better to attempt a click
             # than silently drop a real card.
             return True
@@ -68,21 +71,27 @@ class RewardsCard:
         """True if the card visually shows as already completed."""
         try:
             return bool(self.driver.execute_script(CARD_COMPLETED_JS, card))
-        except Exception:
+        except Exception as e:
+            if is_browser_dead(e):
+                raise
             return False
 
     def is_locked(self, card):
         """True if the card is locked / not yet available (e.g. tomorrow's Daily Set)."""
         try:
             return bool(self.driver.execute_script(CARD_LOCKED_JS, card))
-        except Exception:
+        except Exception as e:
+            if is_browser_dead(e):
+                raise
             return False
 
     def has_points(self, card):
         """True if the card visibly renders a points value to be earned."""
         try:
             return bool(self.driver.execute_script(CARD_HAS_POINTS_JS, card))
-        except Exception:
+        except Exception as e:
+            if is_browser_dead(e):
+                raise
             return False
 
     def is_excluded(self, card, section_name=None):
@@ -96,8 +105,9 @@ class RewardsCard:
         try:
             if bool(self.driver.execute_script(CARD_EXCLUDED_JS, card)):
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            if is_browser_dead(e):
+                raise
 
         if section_name == "More Activities" and not self.has_points(card):
             return True
@@ -242,18 +252,22 @@ class RewardsCard:
             if stop_event is not None and stop_event.is_set():
                 # Stop in flight: driver was force-quit, swallow follow-up errors.
                 return False
-            short_error = str(e).split("\n")[0][:160]
+            err_text = short_error(e)
             label_str = f" {label}" if label else ""
-            self._log(f"[WARNING] Card{label_str} click failed: {short_error}")
+            self._log(f"[WARNING] Card{label_str} click failed: {err_text}")
 
-            # Close any extra tabs, switch back to the main tab.
+            # Close each extra tab individually so one failure never leaks the rest.
             try:
-                for tab in list(self.driver.window_handles):
-                    if tab != main_tab:
+                handles = list(self.driver.window_handles)
+            except Exception:
+                handles = []
+            for tab in handles:
+                if tab != main_tab:
+                    try:
                         self.driver.switch_to.window(tab)
                         self.driver.close()
-            except Exception:
-                pass
+                    except Exception:
+                        pass
             try:
                 self.driver.switch_to.window(main_tab)
             except Exception:

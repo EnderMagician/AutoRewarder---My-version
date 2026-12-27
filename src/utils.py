@@ -6,6 +6,7 @@ import re
 import requests
 
 from .config import CURRENT_VERSION, REPO
+from .errors import short_error
 
 # Neighbouring keys on a QWERTY layout, for slips that get corrected.
 _QWERTY_ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -125,7 +126,7 @@ def humanize_queries(queries, logger=None):
     except Exception as e:  # ImportError, or a partially installed nlpaug
         msg = (
             f"[WARNING] Skipping query humanizing — nlpaug unavailable "
-            f"({e.__class__.__name__}: {e}). Searching queries as-is."
+            f"({short_error(e)}). Searching queries as-is."
         )
         (logger or print)(msg)
         return list(queries)
@@ -148,7 +149,7 @@ def humanize_queries(queries, logger=None):
     except Exception as e:  # e.g. its bundled data file is unreadable
         (logger or print)(
             f"[WARNING] Skipping query humanizing — KeyboardAug unavailable "
-            f"({e.__class__.__name__}: {e}). Searching queries as-is."
+            f"({short_error(e)}). Searching queries as-is."
         )
         return list(queries)
 
@@ -161,7 +162,7 @@ def humanize_queries(queries, logger=None):
             except Exception as e:
                 (logger or print)(
                     f"[WARNING] Could not humanize a query "
-                    f"({e.__class__.__name__}: {e}); using it unchanged."
+                    f"({short_error(e)}); using it unchanged."
                 )
                 humanized_queries.append(query)
                 continue
@@ -230,11 +231,14 @@ def check_for_updates(logger=None):
                     f"[WARNING] GitHub update check failed. Status: {response.status_code}"
                 )
 
-    except requests.exceptions.RequestException as e:
+    except requests.exceptions.RequestException:
         if logger:
-            logger(f"[WARNING] Network error while checking for updates: {e}")
+            logger(
+                "[WARNING] Could not reach GitHub to check for updates. "
+                "Check your connection."
+            )
     except Exception as e:
         if logger:
-            logger(f"[ERROR] Unexpected error while checking for updates: {e}")
+            logger(f"[ERROR] Could not check for updates: {short_error(e)}")
 
     return False, None

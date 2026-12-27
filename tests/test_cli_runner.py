@@ -30,9 +30,15 @@ class _Accounts:
         return "ready-a"
 
 
+class _Coordinator:
+    def active_run(self):
+        return None
+
+
 class _Api:
     def __init__(self, outcome):
         self.account_manager = _Accounts()
+        self.run_coordinator = _Coordinator()
         self.outcome = outcome
         self.calls = []
         self.run_contexts = []
@@ -40,6 +46,10 @@ class _Api:
         self.daily_set = None
         self.search_engine = None
         self.stats = None
+        self.driver_manager = None
+
+    def _rebuild_account_context(self, account_id=None):
+        pass
 
     def main(self, pc, mobile, run_context="manual"):
         self.calls.append((pc, mobile))

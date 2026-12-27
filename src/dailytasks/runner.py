@@ -7,8 +7,6 @@ DOM-side card detection and click logic live in `RewardsCard` (card.py); this
 module just decides which sections exist, classifies their cards, and loops.
 """
 
-import json
-import os
 import random
 import time
 from datetime import date
@@ -18,6 +16,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
+from ..errors import is_browser_dead, short_error
 from .card import RewardsCard
 from .card_js import CardStatus
 
@@ -102,12 +101,43 @@ class DailySet:
             "earn": 0,
             "quests": 0,
         }
+        self.visual_search_url = None
+        self.visual_search_progress = None
+        self._new_handler = None
 
     def _log(self, message):
         if self.logger:
             self.logger(message)
 
     # -- Status persistence (daily set) ----------------------------------------------------
+
+    def _read_status(self, *, strict=False):
+        """Read status.json via the shared JSON helper, backing up corrupt files."""
+        from ..json_store import _backup_corrupt_file, read_json_detailed
+
+        data, status = read_json_detailed(self.status_file, {})
+        if status == "missing":
+            return {}
+        if status == "unreadable":
+            if strict:
+                raise OSError(f"Status file is locked: {self.status_file}")
+            self._log(
+                f"[WARNING] Status file is temporarily locked: {self.status_file}"
+            )
+            return {}
+        if status == "corrupt" or not isinstance(data, dict):
+            self._log(
+                f"[ERROR] Status file was damaged and backed up: {self.status_file}"
+            )
+            if status == "ok":
+                _backup_corrupt_file(self.status_file)
+            return {}
+        return data
+
+    def _write_status(self, data):
+        from ..json_store import write_json
+
+        write_json(self.status_file, data)
 
     def should_perform_daily_set(self):
         """
@@ -118,38 +148,15 @@ class DailySet:
                   already been completed today.
         """
         today = str(date.today())
-
-        if not os.path.exists(self.status_file):
-            return True
-
-        try:
-            with open(self.status_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-                return data.get("last_daily_set_date") != today
-        except Exception:
-            self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-            return True
+        data = self._read_status(strict=False)
+        return data.get("last_daily_set_date") != today
 
     def mark_as_completed(self):
         """Mark the daily set as completed for today."""
         today = str(date.today())
-
-        data = {}
-        if os.path.exists(self.status_file):
-            try:
-                with open(self.status_file, "r", encoding="utf-8") as file:
-                    data = json.load(file)
-            except Exception:
-                self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-
+        data = self._read_status(strict=True)
         data["last_daily_set_date"] = today
-
-        # Atomic write to reduce the chance of leaving a partially-written JSON file.
-        os.makedirs(os.path.dirname(self.status_file), exist_ok=True)
-        temp_file = self.status_file + ".tmp"
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-        os.replace(temp_file, self.status_file)
+        self._write_status(data)
 
     # -- Status persistence (visual search) --------------------------------------------------
 
@@ -162,95 +169,42 @@ class DailySet:
                   already been completed today.
         """
         today = str(date.today())
-
-        if not os.path.exists(self.status_file):
-            return True
-
-        try:
-            with open(self.status_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-
-                return data.get("last_visual_search_date") != today
-
-        except Exception:
-            self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-            return True
+        data = self._read_status(strict=False)
+        return data.get("last_visual_search_date") != today
 
     def mark_visual_search_as_completed(self):
         """Mark the visual search as completed for today."""
         today = str(date.today())
-
-        data = {}
-
-        if os.path.exists(self.status_file):
-            try:
-                with open(self.status_file, "r", encoding="utf-8") as file:
-                    data = json.load(file)
-            except Exception:
-                self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-
+        data = self._read_status(strict=True)
         data["last_visual_search_date"] = today
-
-        os.makedirs(os.path.dirname(self.status_file), exist_ok=True)
-
-        temp_file = self.status_file + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-
-        os.replace(temp_file, self.status_file)
+        self._write_status(data)
 
     def get_used_visual_search_images(self):
         """
         Returns the list of visual search image IDs that have already been used.
         """
-        if not os.path.exists(self.status_file):
+        data = self._read_status(strict=False)
+        used_images = data.get("used_visual_search_images", [])
+        if not isinstance(used_images, list):
             return []
 
-        try:
-            with open(self.status_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-
-            used_images = data.get("used_visual_search_images", [])
-
-            cleaned_images = []
-            for image_id in used_images:
-                if isinstance(image_id, int) and 1 <= image_id <= 30:
-                    cleaned_images.append(image_id)
-                else:
-                    self._log(
-                        f"[WARNING] Ignored invalid image ID from status file: {image_id}"
-                    )
-
-            return cleaned_images
-
-        except Exception:
-            self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-            return []
+        cleaned_images = []
+        for image_id in used_images:
+            if isinstance(image_id, int) and 1 <= image_id <= 30:
+                cleaned_images.append(image_id)
+            else:
+                self._log(
+                    f"[WARNING] Ignored invalid image ID from status file: {image_id}"
+                )
+        return cleaned_images
 
     def save_used_visual_search_images(self, used_images):
         """
         Save the list of used visual search image IDs to the status file.
         """
-        data = {}
-
-        if os.path.exists(self.status_file):
-            try:
-                with open(self.status_file, "r", encoding="utf-8") as file:
-                    data = json.load(file)
-            except Exception:
-                self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-
+        data = self._read_status(strict=True)
         data["used_visual_search_images"] = used_images
-
-        os.makedirs(os.path.dirname(self.status_file), exist_ok=True)
-
-        temp_file = self.status_file + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-
-        os.replace(temp_file, self.status_file)
+        self._write_status(data)
 
     # -- Section processing ----------------------------------------------------
 
@@ -479,6 +433,9 @@ class DailySet:
             "earn": 0,
             "quests": 0,
         }
+        self.visual_search_url = None
+        self.visual_search_progress = None
+        self._new_handler = None
 
         variant = variant or self.dashboard_variant or "auto"
 
@@ -550,7 +507,11 @@ class DailySet:
             try:
                 driver.get(url)
             except Exception as e:
-                self._log(f"[WARNING] Could not open {url} for detection: {e}")
+                if is_browser_dead(e):
+                    raise
+                self._log(
+                    f"[WARNING] Could not open {url} for detection: {short_error(e)}"
+                )
                 continue
 
             try:
@@ -563,7 +524,9 @@ class DailySet:
                     return "legacy"
                 if driver.execute_script(_IS_NEW_JS):
                     return "new"
-            except Exception:
+            except Exception as e:
+                if is_browser_dead(e):
+                    raise
                 pass
 
         return "legacy"
@@ -596,6 +559,9 @@ class DailySet:
             "earn": 0,
             "quests": 0,
         }
+        self.visual_search_url = None
+        self.visual_search_progress = None
+        self._new_handler = None
 
         try:
             driver.get(DASHBOARD_URL)
@@ -680,5 +646,5 @@ class DailySet:
                 # that raised this is collateral. Log neutrally and return.
                 self._log("Rewards tasks halted by Stop.")
                 return False
-            self._log(f"[ERROR] Failed to collect Rewards tasks: {e}")
+            self._log(f"[ERROR] Failed to collect Rewards tasks: {short_error(e)}")
             return False

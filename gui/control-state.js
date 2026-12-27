@@ -6,12 +6,15 @@ function getControlState(state) {
   const current = accounts.find((account) => account.id === currentAccountId);
   const busy = Boolean(state && (state.driverWarmingUp || state.balanceFetching));
   const batchRunning = Boolean(state && state.batchRunning);
+  const singleRunActive = Boolean(state && state.singleRunActive);
+  const runActive = batchRunning || singleRunActive;
   const hasReadyAccount = accounts.some((account) => account.first_setup_done);
 
   return {
-    canStartSelected: Boolean(current && current.first_setup_done) && !busy && !batchRunning,
-    canRunAll: hasReadyAccount && !busy && !batchRunning,
+    canStartSelected: Boolean(current && current.first_setup_done) && !busy && !runActive,
+    canRunAll: hasReadyAccount && !busy && !runActive,
     hasReadyAccount,
+    runActive,
   };
 }
 

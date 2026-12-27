@@ -4,45 +4,226 @@
   <meta charset="UTF-8">
   <title>Run History</title>
   <link rel="stylesheet" href="normalize.css">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="history.css">
 </head>
 <body>
+  <canvas id="win_bg" class="win-bg" width="350" height="250" aria-hidden="true"></canvas>
+
   <main class="history-shell">
     <header class="history-header">
-      <div><p>Run ledger</p><h1>Dispatch history</h1></div>
+      <h1 class="px">Run history</h1>
       <span id="account_pill" class="account-pill" hidden></span>
     </header>
-    <p class="history-intro">Each entry records what a run actually completed, not every search term it used.</p>
-    <section id="run_ledger" class="run-ledger" aria-live="polite"><p class="empty-row">Loading dispatch history…</p></section>
+    <section id="run_ledger" class="run-ledger scroll-void" aria-live="polite">
+      <p class="empty-row">Loading run history…</p>
+    </section>
   </main>
+
+  <script src="scene.js"></script>
   <script>
+    const STATE_GLOW = {
+      completed: ['#c9ffe9', '#3fcf9f'],
+      failed: ['#ffd48a', '#c9712f'],
+      stopped: ['#c4bdd6', '#6d6385'],
+      recorded: ['#c4bdd6', '#6d6385'],
+    };
+
+    function paint_backdrop() {
+      if (!window.EndSprites) return;
+      const cv = document.getElementById('win_bg');
+      const g = cv.getContext('2d');
+      window.EndSprites.drawWindowSky(g, cv.width, cv.height, 31);
+      window.EndSprites.drawGround(g, cv.width, cv.height, 8);
+      window.EndSprites.putDragon(g, 4, cv.width - 42, cv.height - 36, 0, true, 1);
+    }
+
     function fmt(value) { return value == null ? '—' : Number(value).toLocaleString(); }
-    function when(value) { const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]} · ${m[4]}` : 'Unknown time'; }
+    function when(value) {
+      const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}, ${m[4]}` : 'Unknown time';
+    }
     function sum(entry) { return (entry.pc_searches || 0) + (entry.mobile_searches || 0); }
+
+    const REASON_TEXT = {
+      account_unreadable: 'Account data could not be read',
+      browser_crashed: 'Microsoft Edge stopped working',
+      browser_restart_failed: 'Could not restart browser',
+      busy: 'Another run was active',
+      daily_tasks_failed: 'Daily tasks failed',
+      daily_tasks_unavailable: 'Daily tasks could not be loaded',
+      driver_start_failed: 'Could not open Microsoft Edge',
+      marker_not_saved: 'Completion marker could not be saved',
+      mobile_search_incomplete: 'Some Mobile searches did not finish',
+      no_account: 'No account selected',
+      no_internet: 'No internet connection',
+      no_queries: 'No search terms were available',
+      pc_search_incomplete: 'Some PC searches did not finish',
+      phase_failed: 'A search phase failed',
+      plan_failed: 'Could not plan searches',
+      retry_incomplete: 'Retry did not finish',
+      schedule_incomplete: 'Scheduled run did not finish',
+      search_incomplete: 'Some searches did not finish',
+      settings_unreadable: 'Settings file could not be read',
+      setup_failed: 'Setup failed',
+      setup_needed: 'First setup was not completed',
+      setup_required: 'First setup was not completed',
+      stopped: 'Stopped by user',
+      tasks_disabled: 'Daily tasks and visual search are disabled',
+      visual_search_failed: 'Visual search failed',
+      failed: 'Run failed',
+    };
+
+    function format_error_reason(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (REASON_TEXT[s]) return REASON_TEXT[s];
+      if (s.startsWith('exception:')) {
+        return 'Unexpected error: ' + s.slice('exception:'.length).trim();
+      }
+      return s;
+    }
+
+    function format_points(entry) {
+      if (entry.points_delta != null && !isNaN(entry.points_delta)) {
+        return `${entry.points_delta >= 0 ? '+' : ''}${fmt(entry.points_delta)} pts`;
+      }
+      if (entry.points_estimate != null && !isNaN(entry.points_estimate)) {
+        return `~${fmt(entry.points_estimate)} pts`;
+      }
+      return '— pts';
+    }
+
+    function draw_vine() {
+      if (!window.EndSprites) return;
+      const ledger = document.getElementById('run_ledger');
+      const old = ledger.querySelector('.vine-canvas');
+      if (old) old.remove();
+      const rows = Array.from(ledger.querySelectorAll('.run-entry'));
+      if (!rows.length) return;
+      const h = Math.max(40, Math.ceil(ledger.scrollHeight / 2));
+      const cv = document.createElement('canvas');
+      cv.className = 'vine-canvas';
+      cv.width = 28;
+      cv.height = h;
+      cv.style.height = (h * 2) + 'px';
+      const g = cv.getContext('2d');
+      const P = ['#5c3b78', '#7e5599', '#9d74b3'];
+      for (let y = 0; y < h; y++) {
+        window.EndSprites.R(g, P[window.EndSprites.hs(3, y) > 0.6 ? 2 : 1], 9 + Math.round(Math.sin(y * 0.05) * 2), y, 4, 1);
+      }
+      rows.forEach((r) => {
+        const y = Math.round(r.offsetTop / 2) + 14;
+        const st = r.dataset.status || 'failed';
+        const [A, D] = STATE_GLOW[st] || STATE_GLOW.failed;
+        window.EndSprites.R(g, P[1], 10, y, 10, 3);
+        window.EndSprites.R(g, D, 13, y - 5, 13, 12);
+        window.EndSprites.R(g, D, 15, y - 7, 9, 16);
+        window.EndSprites.R(g, A, 16, y - 4, 7, 9);
+        window.EndSprites.R(g, '#fff', 18, y - 1, 3, 3);
+      });
+      ledger.appendChild(cv);
+    }
+
     function render(entries) {
       const ledger = document.getElementById('run_ledger');
       ledger.replaceChildren();
-      if (!entries || !entries.length) { const e = document.createElement('p'); e.className = 'empty-row'; e.textContent = 'No recorded runs yet. Your completed, stopped, and failed runs will appear here.'; ledger.append(e); return; }
-      entries.forEach(entry => {
-        const row = document.createElement('details'); row.className = `run-entry status-${entry.status || 'failed'}`;
+      if (!entries || !entries.length) {
+        const e = document.createElement('p');
+        e.className = 'empty-row';
+        e.textContent = 'No recorded runs yet. Your completed, stopped, and failed runs will appear here.';
+        ledger.append(e);
+        return;
+      }
+      entries.forEach((entry) => {
+        const st = entry.status || 'failed';
+        const row = document.createElement('details');
+        row.className = `run-entry status-${st}`;
+        row.dataset.status = st;
+        // First row is never forced open (per contract).
+        row.addEventListener('toggle', draw_vine);
+
         const head = document.createElement('summary');
-        const signal = document.createElement('span'); signal.className = 'run-signal'; signal.setAttribute('aria-hidden', 'true');
-        const copy = document.createElement('span'); copy.className = 'run-copy';
-        const title = document.createElement('strong'); title.textContent = entry.status === 'completed' ? 'Completed' : entry.status === 'stopped' ? 'Stopped' : entry.status === 'recorded' ? 'Recorded run' : 'Needs attention';
-        const meta = document.createElement('span'); meta.textContent = when(entry.ended_at);
+        const copy = document.createElement('span');
+        copy.className = 'run-copy';
+        const title = document.createElement('strong');
+        title.textContent =
+          st === 'completed' ? 'Completed'
+          : st === 'stopped' ? 'Stopped'
+          : st === 'recorded' ? 'Recorded run'
+          : 'Needs attention';
+        const meta = document.createElement('span');
+        meta.textContent = when(entry.ended_at || entry.timestamp);
         copy.append(title, meta);
-        const value = document.createElement('span'); value.className = 'run-points'; value.textContent = `${entry.points_delta != null ? (entry.points_delta >= 0 ? '+' : '') + fmt(entry.points_delta) : '~' + fmt(entry.points_estimate)} pts`;
-        head.append(signal, copy, value); row.append(head);
-        const details = document.createElement('div'); details.className = 'run-details';
-        [['Searches', sum(entry)], ['PC', entry.pc_searches || 0], ['Mobile', entry.mobile_searches || 0], ['Daily tasks', entry.daily_cards || 0], ['Earn / Quests', (entry.earn_cards || 0) + (entry.quest_tasks || 0)]].forEach(([label, value]) => { const item = document.createElement('span'); item.textContent = `${label}: ${fmt(value)}`; details.append(item); });
-        if (entry.error) { const err = document.createElement('p'); err.className = 'run-error'; err.textContent = `Reason: ${entry.error}`; details.append(err); }
-        row.append(details); ledger.append(row);
+
+        const value = document.createElement('span');
+        value.className = 'run-points';
+        value.textContent = format_points(entry);
+
+        const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        arrow.setAttribute('class', 'run-arrow');
+        arrow.setAttribute('viewBox', '0 0 7 7');
+        arrow.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'M2 0h1v1h1v1h1v1h1v1H5v1H4v1H3v1H2z');
+        arrow.appendChild(path);
+
+        head.append(copy, value, arrow);
+        row.append(head);
+
+        const details = document.createElement('dl');
+        details.className = 'run-details';
+        [
+          ['Searches', sum(entry)],
+          ['PC', entry.pc_searches != null ? entry.pc_searches : (entry.pc || 0)],
+          ['Mobile', entry.mobile_searches != null ? entry.mobile_searches : (entry.mobile || 0)],
+          ['Daily tasks', entry.daily_cards != null ? entry.daily_cards : (entry.cards || 0)],
+          ['Earn, Quests', (entry.earn_cards || entry.earn || 0) + (entry.quest_tasks || entry.quests || 0)],
+        ].forEach(([label, val]) => {
+          const item = document.createElement('div');
+          item.className = 'run-detail-item';
+          const dt = document.createElement('dt');
+          dt.textContent = label;
+          const dd = document.createElement('dd');
+          dd.textContent = fmt(val);
+          item.append(dt, dd);
+          details.append(item);
+        });
+        if (entry.error) {
+          const err = document.createElement('p');
+          err.className = 'run-error';
+          err.textContent = format_error_reason(entry.error);
+          details.append(err);
+        }
+        row.append(details);
+        ledger.append(row);
       });
+      draw_vine();
     }
+
+    function render_error() {
+      const ledger = document.getElementById('run_ledger');
+      ledger.replaceChildren();
+      const e = document.createElement('p');
+      e.className = 'empty-row err';
+      e.textContent = 'Could not load run history.';
+      ledger.append(e);
+    }
+
+    paint_backdrop();
+
     window.addEventListener('pywebviewready', () => {
-      pywebview.api.get_current_account().then(account => { const pill = document.getElementById('account_pill'); if (account) { pill.hidden = false; pill.textContent = account.label; } });
-      pywebview.api.get_run_history().then(render).catch(() => render([]));
+      pywebview.api.get_current_account().then((account) => {
+        const pill = document.getElementById('account_pill');
+        if (account && pill) {
+          pill.hidden = false;
+          pill.textContent = account.label;
+        }
+      }).catch(() => {});
+      pywebview.api.get_run_history().then((res) => {
+        if (Array.isArray(res)) render(res);
+        else render_error();
+      }).catch(() => render_error());
     });
   </script>
 </body>

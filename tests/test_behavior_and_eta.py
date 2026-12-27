@@ -206,6 +206,9 @@ class _SearchDriver:
     def get(self, url):
         self.visits.append(url)
 
+    def execute_script(self, _script):
+        return self.current_url
+
 
 class SearchLoopTests(unittest.TestCase):
     def _engine(self):

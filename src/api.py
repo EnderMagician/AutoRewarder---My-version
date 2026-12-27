@@ -11,7 +11,10 @@ import platform
 import subprocess
 import shutil
 import threading
+import uuid
 import webbrowser
+from contextlib import contextmanager
+from datetime import date
 
 # `webview` (pywebview) is imported lazily inside `open_history_window` — the
 # only method that needs it — so AutoRewarder_CLI.py can import
@@ -38,7 +41,10 @@ from .accounts import (
     AccountMetaManager,
     GlobalSettingsManager,
 )
+from .keep_awake import keep_awake
 from .emulator import DriverManager, HumanBehavior, edge_policy
+from .emulator.driver import DEFAULT_PAGE_LOAD_TIMEOUT
+from .errors import is_browser_closed, is_network_error, short_error
 from .search import HistoryManager, SearchEngine, llm, resolve_search_locale
 from .search.engine import expected_search_seconds
 from .search.profiles import (
@@ -63,6 +69,7 @@ from .stats import (
 )
 from .batch_eta import BatchEta, format_eta
 from .batch_pacing import (
+    AccountPlan,
     default_batch_pacing,
     format_duration,
     plan_batch,
@@ -93,12 +100,36 @@ DEFAULT_SEARCH_DELAY = (4.0, 10.0)
 
 # HH:MM validator — accepts 00:00..23:59.
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+# New browsers per phase when Edge dies during the searches.
+MAX_SEARCH_RESTARTS = 2
 _DAILY_TASK_FAILURE_ERRORS = {"daily_tasks_failed", "daily_tasks_unavailable"}
 
-# Seconds a page may load during Daily tasks and visual search (Selenium's own
-# default is 300), so one stuck Rewards page can't hold up a batch for long.
-TASK_PAGE_LOAD_TIMEOUT = 60
-DEFAULT_PAGE_LOAD_TIMEOUT = 300
+# Seconds a page may load during Daily tasks and visual search.
+# Uses the single shared DEFAULT_PAGE_LOAD_TIMEOUT (60 s) from driver.py.
+TASK_PAGE_LOAD_TIMEOUT = DEFAULT_PAGE_LOAD_TIMEOUT
+
+
+_NON_SEARCH_MARKERS = {"n/a", "first setup completed", "first setup"}
+
+
+def filter_history_for_avoid(records):
+    """Return real search queries from history, dropping markers and failed rows.
+
+    Rows without a ``status`` field are kept (older history format).
+    """
+    out = []
+    for row in records or []:
+        if not isinstance(row, dict):
+            continue
+        query = str(row.get("query") or "").strip()
+        if not query or query.lower() in _NON_SEARCH_MARKERS:
+            continue
+        if "status" in row and row["status"] is not None:
+            status = str(row["status"]).strip().lower()
+            if status.startswith("[error]") or status.startswith("failed"):
+                continue
+        out.append(query)
+    return out
 
 
 def _normalize_run_time(value):
@@ -106,6 +137,59 @@ def _normalize_run_time(value):
     if isinstance(value, str) and _TIME_RE.match(value.strip()):
         return value.strip()
     return AUTOSTART_TIME
+
+
+def missing_work(plan, outcome, tasks):
+    """Return remaining work for one batch account: pc, mobile, daily, visual."""
+    outcome = outcome if isinstance(outcome, dict) else {}
+    tasks = tasks if isinstance(tasks, dict) else {}
+    pc_planned = max(0, int(getattr(plan, "pc_count", 0) or 0))
+    mobile_planned = max(0, int(getattr(plan, "mobile_count", 0) or 0))
+    pc_done = max(0, int(outcome.get("pc_completed") or 0))
+    mobile_done = max(0, int(outcome.get("mobile_completed") or 0))
+    include = bool(tasks.get("include"))
+    daily_enabled = bool(tasks.get("daily_enabled"))
+    visual_enabled = bool(tasks.get("visual_enabled"))
+    visual_settled = bool(tasks.get("visual_settled"))
+    return {
+        "pc": max(0, pc_planned - pc_done),
+        "mobile": max(0, mobile_planned - mobile_done),
+        "daily": bool(
+            include
+            and pc_planned > 0
+            and daily_enabled
+            and outcome.get("daily_success") is not True
+        ),
+        "visual": bool(
+            include and pc_planned > 0 and visual_enabled and not visual_settled
+        ),
+    }
+
+
+def _describe_missing(missing, error=None):
+    """Format a plain-English summary of what is missing for one account."""
+    if error == "account_unreadable":
+        return "account data unreadable"
+    if error == "marker_not_saved":
+        return "completion marker not saved"
+    if missing is None:
+        return "could not plan searches"
+    parts = []
+    if missing.get("pc", 0) > 0:
+        parts.append(f"{missing['pc']} PC")
+    if missing.get("mobile", 0) > 0:
+        parts.append(f"{missing['mobile']} Mobile")
+    if missing.get("daily"):
+        parts.append("Daily tasks")
+    if missing.get("visual"):
+        parts.append("visual search")
+    if parts:
+        causes = {
+            "browser_crashed": ", Microsoft Edge stopped working",
+            "no_internet": ", no internet connection",
+        }
+        return ", ".join(parts) + " missing" + causes.get(error, "")
+    return error or "needs attention"
 
 
 class AutoRewarderAPI:
@@ -117,7 +201,19 @@ class AutoRewarderAPI:
     currently-selected account changes.
     """
 
+    _settings_pending = False
+    # True once the main window is gone for good.
+    _closing = False
+    # The visible Edge window of a First Setup in progress.
+    _setup_driver = None
+    # The hidden Edge that reads the points at start or after a switch.
+    _background_browser_open = False
+    _background_driver = None
+
     def __init__(self):
+        self._ui_ready = False
+        self._ui_queue = []
+        self._ui_queue_lock = threading.Lock()
         self._webview_window = None
         self._driver_loader_thread_started = False
         self._update_check_started = False
@@ -130,6 +226,7 @@ class AutoRewarderAPI:
         self._driver = None
         self.is_driver_loading = False
         self._run_lock = threading.Lock()
+        self._settings_load_lock = threading.Lock()
         # Serializes ad-hoc balance scrapes so concurrent refreshes can't open
         # two drivers on the same Edge profile at once.
         self._balance_lock = threading.Lock()
@@ -147,6 +244,9 @@ class AutoRewarderAPI:
 
         # Global (app-wide) settings. Per-account data is handled below.
         self.global_settings = GlobalSettingsManager()
+        # True while settings.json was locked at every read so far, so the
+        # selected account and hide_browser below are only defaults.
+        self._settings_pending = not self.global_settings.is_readable()
         self.hide_browser = bool(
             self.global_settings.get_settings().get("hide_browser", False)
         )
@@ -206,22 +306,98 @@ class AutoRewarderAPI:
     # Context lifecycle
     # ------------------------------------------------------------------
 
-    def _rebuild_account_context(self):
-        """(Re)build the per-account managers based on the currently-selected account."""
-        current_id = self.account_manager.current_id()
+    def _load_pending_settings(self):
+        """
+        Load what a settings.json locked at start held back, once it opens.
+
+        Returns:
+            bool: True when the real settings and the selected account are loaded.
+        """
+        if not self._settings_pending:
+            return True
+        with self._settings_load_lock:
+            if not self._settings_pending:
+                return True
+            if self._run_lock.locked() or not self.global_settings.is_readable():
+                return False
+            self._apply_loaded_settings()
+            # Last, so that nobody sees "loaded" before it is.
+            self._settings_pending = False
+        # The page still shows the defaults it got at start.
+        self._call_ui("load_saved_choices")
+        self._call_ui("refresh_account_ui")
+        return True
+
+    def _apply_loaded_settings(self):
+        """Use the saved browser choice and selected account."""
+        if self.run_origin == RUN_ORIGIN_INTERACTIVE:
+            # Scheduled runs choose this themselves and never use the saved value.
+            self.hide_browser = bool(
+                self.global_settings.get_settings().get("hide_browser", False)
+            )
+            self.driver_manager.hide_browser = self.hide_browser
+        if self._active_account_id is None:
+            self._rebuild_account_context()
+
+    def _watch_pending_settings(self):
+        """Keep trying until the settings are loaded, so the page corrects itself."""
+        while not self._load_pending_settings():
+            time.sleep(1.0)
+
+    def _settings_ready(self):
+        """Like _load_pending_settings(), and say in the log why not."""
+        if self._load_pending_settings():
+            return True
+        self.log(
+            "[ERROR] settings.json is locked by another program, so your settings "
+            "are not loaded yet. Try again in a moment."
+        )
+        return False
+
+    def _page_choices_current(self):
+        """
+        Return False if the page sent this click before it had the saved settings.
+
+        Its counts and Daily tasks choice are only defaults then, so nothing may
+        run with them. The page has the saved values for the next click.
+        """
+        if not self._settings_pending:
+            return True
+        if self._settings_ready():
+            self.log(
+                "[WARNING] Your saved settings were loaded only now, so nothing was "
+                "started. Check the numbers and start again."
+            )
+        return False
+
+    def _rebuild_account_context(self, account_id=None):
+        """(Re)build the per-account managers for *account_id* or the currently-selected account."""
+        current_id = (
+            account_id if account_id is not None else self.account_manager.current_id()
+        )
+        self._active_account_id = current_id
 
         if current_id:
             profile = edge_profile_path(current_id)
             self.account_meta = AccountMetaManager(current_id)
             self.history = HistoryManager(history_path(current_id), logger=self.log)
+            try:
+                variant = self.account_meta.get_dashboard_variant()
+            except OSError as e:
+                self.log(
+                    f"[WARNING] Could not read dashboard variant for '{current_id}': {short_error(e)}"
+                )
+                variant = "auto"
             self.daily_set = DailySet(
                 status_path(current_id),
                 logger=self.log,
-                dashboard_variant=self.account_meta.get_dashboard_variant(),
+                dashboard_variant=variant,
             )
             self.stats = StatsManager(stats_path(current_id), logger=self.log)
             self.driver_manager = DriverManager(
-                profile_path=profile, hide_browser=self.hide_browser
+                profile_path=profile,
+                hide_browser=self.hide_browser,
+                logger=self.log,
             )
             self.search_engine = SearchEngine(logger=self.log, history=self.history)
         else:
@@ -230,7 +406,9 @@ class AutoRewarderAPI:
             self.daily_set = None
             self.stats = None
             self.driver_manager = DriverManager(
-                profile_path=None, hide_browser=self.hide_browser
+                profile_path=None,
+                hide_browser=self.hide_browser,
+                logger=self.log,
             )
             self.search_engine = SearchEngine(logger=self.log, history=None)
         self._apply_behavior_options()
@@ -316,7 +494,7 @@ class AutoRewarderAPI:
             width=700,
             height=500,
             resizable=True,
-            background_color="#0d1117",
+            background_color="#0b0716",
             text_select=True,
         )
 
@@ -336,7 +514,7 @@ class AutoRewarderAPI:
             width=700,
             height=500,
             resizable=True,
-            background_color="#080c16",
+            background_color="#0b0716",
             text_select=True,
         )
 
@@ -362,7 +540,7 @@ class AutoRewarderAPI:
             "width": 760,
             "height": 620,
             "resizable": True,
-            "background_color": "#0b0d12",
+            "background_color": "#0b0716",
             "text_select": True,
         }
 
@@ -417,6 +595,60 @@ class AutoRewarderAPI:
         y = max(sy, min(main_y, sy + sh - win_h))
         return x, y
 
+    # ------------------------------------------------------------------
+    # Python -> JS fire-and-forget queue (direct reads like _dock_position stay direct)
+    # ------------------------------------------------------------------
+
+    _UI_QUEUE_LIMIT = 200
+
+    def _call_ui(self, fn_name, *args):
+        """Queue or immediately call a JS function, JSON-encoded and typeof-guarded."""
+        encoded_args = ", ".join(json.dumps(arg) for arg in args)
+        script = f"typeof {fn_name} === 'function' && {fn_name}({encoded_args})"
+        if not getattr(self, "_ui_ready", True) or not self._webview_window:
+            lock = getattr(self, "_ui_queue_lock", None)
+            queue = getattr(self, "_ui_queue", None)
+            if lock is not None and queue is not None:
+                with lock:
+                    if len(queue) >= self._UI_QUEUE_LIMIT:
+                        drop_idx = next(
+                            (
+                                i
+                                for i, (name, _) in enumerate(queue)
+                                if name == "update_log"
+                            ),
+                            0,
+                        )
+                        queue.pop(drop_idx)
+                    queue.append((fn_name, script))
+            return
+        try:
+            self._webview_window.evaluate_js(script)
+        except Exception:
+            pass
+
+    def mark_ui_ready(self):
+        """Called by the page after pywebviewready; flushes queued UI calls in order."""
+        lock = getattr(self, "_ui_queue_lock", None)
+        if lock is not None:
+            with lock:
+                self._ui_ready = True
+                pending = list(getattr(self, "_ui_queue", []))
+                if hasattr(self, "_ui_queue"):
+                    self._ui_queue.clear()
+        else:
+            self._ui_ready = True
+            pending = []
+        if self._webview_window:
+            for _name, script in pending:
+                try:
+                    self._webview_window.evaluate_js(script)
+                except Exception:
+                    pass
+        if self._settings_pending:
+            threading.Thread(target=self._watch_pending_settings, daemon=True).start()
+        return True
+
     def start_update_check(self):
         """Start a one-time background update check."""
         if self._update_check_started:
@@ -429,7 +661,7 @@ class AutoRewarderAPI:
         try:
             needs_update, latest_version = check_for_updates(logger=self.log)
         except Exception as e:
-            self.log(f"[ERROR] Error checking for updates: {e}")
+            self.log(f"[ERROR] Error checking for updates: {short_error(e)}")
             return
 
         if not needs_update or not latest_version:
@@ -445,24 +677,14 @@ class AutoRewarderAPI:
             f"to avoid potential issues due to Microsoft updates."
         )
 
-        # Structured call into JS: the text, the link label and the URL are
-        # each passed as plain arguments (via json.dumps), and update_log_link
-        # builds the <a> element with createElement/textContent — no HTML
-        # parsing, so nothing user-controllable can inject markup.
-        try:
-            self._webview_window.evaluate_js(
-                "update_log_link("
-                f"{json.dumps(f'New version {latest_version} available.')}, "
-                f"{json.dumps('Click here to download')}, "
-                f"{json.dumps(url)})"
-            )
-        except Exception as e:
-            self.log(f"[ERROR] Error displaying update link: {e}")
-
-        try:
-            self._webview_window.evaluate_js(f"alert({json.dumps(msg)})")
-        except Exception as e:
-            self.log(f"[ERROR] Error displaying update alert: {e}")
+        # Structured call into JS: no native alert(), no HTML parsing.
+        self._call_ui(
+            "update_log_link",
+            f"New version {latest_version} available.",
+            "Click here to download",
+            url,
+        )
+        self._call_ui("show_toast", msg, "info")
 
     def open_link(self, url):
         """Open a URL in the system default browser (PyInstaller-safe)."""
@@ -522,8 +744,8 @@ class AutoRewarderAPI:
                 return webbrowser.open(url)
 
         except OSError as e:
-            self.log(f"[ERROR] Failed to open {url}: {e}")
-            print(f"[ERROR] Failed to open {url}: {e}")
+            self.log(f"[ERROR] Failed to open {url}: {short_error(e)}")
+            print(f"[ERROR] Failed to open {url}: {short_error(e)}")
             return False
 
     # ------------------------------------------------------------------
@@ -558,7 +780,7 @@ class AutoRewarderAPI:
                 )
             return True
         except Exception as e:
-            self.log(f"[ERROR] Could not open the data folder: {e}")
+            self.log(f"[ERROR] Could not open the data folder: {short_error(e)}")
             return False
 
     def check_updates_now(self):
@@ -575,7 +797,7 @@ class AutoRewarderAPI:
         try:
             needs_update, latest = check_for_updates(logger=self.log)
         except Exception as e:
-            self.log(f"[ERROR] Error checking for updates: {e}")
+            self.log(f"[ERROR] Error checking for updates: {short_error(e)}")
             needs_update, latest = False, None
         return {
             "ok": latest is not None,
@@ -587,29 +809,25 @@ class AutoRewarderAPI:
 
     def load_driver_in_background(self):
         """Warmup the WebDriver download, only if an account is selected."""
+        self._load_pending_settings()
         if self.account_manager.current_id() is None:
             # Nothing to warm up; empty state.
-            if self._webview_window:
-                self._webview_window.evaluate_js("stop_loader()")
+            self._call_ui("stop_loader")
             return
 
         self.is_driver_loading = True
         try:
-            warmup_driver = self.driver_manager.setup_driver(headless=True)
-            try:
+            with self._background_browser(self.driver_manager) as warmup_driver:
                 # Reuse the warmup driver — already open and bound to this
                 # account's logged-in profile — to refresh the real points
                 # balance on every launch, so the GUI always opens on an
                 # up-to-date total (no extra browser, no UI blocking).
                 self._refresh_balance_on_launch(warmup_driver)
-            finally:
-                warmup_driver.quit()
         except Exception as e:
-            self.log(f"[ERROR] Error loading WebDriver: {e}")
+            self.log(f"[ERROR] Error loading WebDriver: {short_error(e)}")
         finally:
             self.is_driver_loading = False
-            if self._webview_window:
-                self._webview_window.evaluate_js("stop_loader()")
+            self._call_ui("stop_loader")
 
     def check_driver_status(self):
         """Return True while the driver warmup thread is active."""
@@ -618,6 +836,20 @@ class AutoRewarderAPI:
     # ------------------------------------------------------------------
     # Exposed to JS: global settings
     # ------------------------------------------------------------------
+
+    def is_settings_readable(self):
+        """
+        Return False while settings.json is locked and was never read.
+
+        The Settings window asks this first: every getter would answer with
+        defaults then, and Save would write them over the real values.
+        """
+        # Each read already retries a short lock for about a second.
+        for _attempt in range(2):
+            if self.global_settings.is_readable():
+                return True
+        self.log("[WARNING] settings.json could not be read; Settings can't be saved.")
+        return False
 
     def get_settings(self):
         """Return global settings (hide_browser, current_account_id, schema_version)."""
@@ -747,6 +979,9 @@ class AutoRewarderAPI:
         Returns:
             bool: True if successfully saved, False otherwise.
         """
+        # Until the page has the saved counts, it shows (and sends) defaults.
+        if self._settings_pending:
+            return False
         try:
             before = (
                 self.global_settings.get_queries_pc(),
@@ -765,7 +1000,7 @@ class AutoRewarderAPI:
                 self.log(f"Search counts saved: PC={after[0]}, Mobile={after[1]}")
             return True
         except Exception as e:
-            self.log(f"[WARNING] Failed to save search counts: {e}")
+            self.log(f"[WARNING] Failed to save search counts: {short_error(e)}")
             return False
 
     def get_batch_include_daily_tasks(self):
@@ -776,6 +1011,8 @@ class AutoRewarderAPI:
 
     def set_batch_include_daily_tasks(self, include_daily_tasks):
         """Persist the Daily tasks choice used by the next account batch."""
+        if self._settings_pending:
+            return False
         try:
             updater = getattr(self.global_settings, "settings_for_update", None)
             settings = updater() if updater else self.global_settings.get_settings()
@@ -783,7 +1020,9 @@ class AutoRewarderAPI:
             self.global_settings.save_settings(settings)
             return True
         except Exception as e:
-            self.log(f"[WARNING] Failed to save batch Daily tasks setting: {e}")
+            self.log(
+                f"[WARNING] Failed to save batch Daily tasks setting: {short_error(e)}"
+            )
             return False
 
     def get_behavior_options(self):
@@ -800,7 +1039,9 @@ class AutoRewarderAPI:
         try:
             self.global_settings.set_behavior_options(random_search_pauses, show_cursor)
         except Exception as e:
-            self.log(f"[WARNING] Failed to save search behavior options: {e}")
+            self.log(
+                f"[WARNING] Failed to save search behavior options: {short_error(e)}"
+            )
             return False
         self._apply_behavior_options()
         return True
@@ -819,7 +1060,7 @@ class AutoRewarderAPI:
         try:
             return self.global_settings.set_batch_pacing(pacing)
         except Exception as e:
-            self.log(f"[WARNING] Failed to save batch pacing: {e}")
+            self.log(f"[WARNING] Failed to save batch pacing: {short_error(e)}")
             return False
 
     def get_manual_search_delay(self):
@@ -847,7 +1088,7 @@ class AutoRewarderAPI:
         try:
             return self.global_settings.set_manual_search_delay(minimum, maximum)
         except Exception as e:
-            self.log(f"[WARNING] Failed to save manual search delay: {e}")
+            self.log(f"[WARNING] Failed to save manual search delay: {short_error(e)}")
             return False
 
     def get_star_prompt_state(self):
@@ -902,7 +1143,7 @@ class AutoRewarderAPI:
             self.log(f"LLM query generation: {state} ({provider}).")
             return True
         except Exception as e:
-            self.log(f"[WARNING] Failed to save LLM config: {e}")
+            self.log(f"[WARNING] Failed to save LLM config: {short_error(e)}")
             return False
 
     def list_llm_models(self, provider, api_key, base_url=""):
@@ -926,7 +1167,7 @@ class AutoRewarderAPI:
             self.global_settings.set_detected_locale(locale)
             return True
         except Exception as e:
-            self.log(f"[WARNING] Failed to save detected locale: {e}")
+            self.log(f"[WARNING] Failed to save detected locale: {short_error(e)}")
             return False
 
     # ------------------------------------------------------------------
@@ -958,6 +1199,68 @@ class AutoRewarderAPI:
         except Exception:
             pass
         return True
+
+    def shut_down(self, grace=5.0):
+        """
+        End everything that would keep the app alive once its window is gone.
+
+        A First Setup still waiting for the sign-in is cancelled: its own thread
+        closes Edge, restores the Edge policy and removes the new account.
+        """
+        self._closing = True
+        # The page is gone; a call to it could wait forever.
+        self._ui_ready = False
+        self._stop_event.set()
+        self.stop()
+
+        deadline = time.monotonic() + grace
+        while self._setup_driver is not None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        # Still busy, for example with a page that does not load: break it off.
+        driver, self._setup_driver = self._setup_driver, None
+        self._quit_quietly(driver)
+
+        # The hidden browser runs in a thread that ends with the process. Wait
+        # for it: a leftover Edge would keep the account's profile in use.
+        deadline = time.monotonic() + 20.0
+        while self._background_browser_open and time.monotonic() < deadline:
+            driver, self._background_driver = self._background_driver, None
+            self._quit_quietly(driver)
+            time.sleep(0.1)
+
+    @staticmethod
+    def _quit_quietly(driver):
+        """Close a browser that may be gone already."""
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                pass
+
+    @contextmanager
+    def _background_browser(self, driver_manager):
+        """Open a hidden browser that shut_down() can close at any moment."""
+        # Set before the check: shut_down() sets _closing first and then looks here.
+        self._background_browser_open = True
+        driver = None
+        try:
+            if self._closing:
+                raise RuntimeError("AutoRewarder is closing.")
+            driver = driver_manager.setup_driver(headless=True)
+            self._background_driver = driver
+            if self._closing:
+                raise RuntimeError("AutoRewarder is closing.")
+            yield driver
+        finally:
+            self._background_driver = None
+            self._quit_quietly(driver)
+            self._background_browser_open = False
+
+    def _reset_stop(self):
+        """Forget an earlier Stop, unless the app is closing."""
+        self._stop_event.clear()
+        if self._closing:
+            self._stop_event.set()
 
     def _get_account_schedule(self, account_id):
         """Return the merged schedule for one account."""
@@ -999,13 +1302,37 @@ class AutoRewarderAPI:
         )
 
     def _mark_account_completed_today(self, account_id):
-        """Persist a successful account run as complete for the current day."""
-        from datetime import date
-
+        """Persist a successful account run as complete for the run's start date."""
         meta = AccountMetaManager(account_id)
         schedule = meta.get_schedule()
-        schedule["last_triggered_date"] = date.today().isoformat()
+        run_date = getattr(self, "_run_started_date", None) or date.today().isoformat()
+        schedule["last_triggered_date"] = run_date
         meta.set_schedule(schedule)
+
+    def _notify_account_run_state(self, account_id, state, progress=None):
+        """Send per-account state ('ready'|'running'|'done'|'failed') and 0..1 progress."""
+        if not account_id:
+            return
+        prog_val = (
+            None if progress is None else round(max(0.0, min(1.0, float(progress))), 4)
+        )
+        self._call_ui("update_account_run_state", account_id, state, prog_val)
+
+    def _safe_task_flags(self, include_daily_tasks):
+        """Read Daily/Visual enable toggles safely (defaults if unavailable)."""
+        try:
+            daily_enabled = bool(self.global_settings.get_enable_daily_tasks())
+        except Exception:
+            daily_enabled = True
+        try:
+            visual_enabled = bool(self.global_settings.get_enable_visual_search())
+        except Exception:
+            visual_enabled = False
+        return {
+            "include": bool(include_daily_tasks),
+            "daily_enabled": daily_enabled,
+            "visual_enabled": visual_enabled,
+        }
 
     def _notify_batch_ui(
         self, state, account=None, completed=0, total=0, skipped=0, wait_seconds=0
@@ -1016,21 +1343,20 @@ class AutoRewarderAPI:
         `state` is "running", "waiting" (pausing `wait_seconds` before
         `account` starts) or "idle".
         """
-        if not self._webview_window:
-            return
-        try:
-            self._webview_window.evaluate_js(
-                "typeof update_batch_run_ui === 'function' && update_batch_run_ui("
-                f"{json.dumps(state)}, {json.dumps(account)}, {int(completed)}, "
-                f"{int(total)}, {int(skipped)}, {float(wait_seconds):.1f})"
-            )
-        except Exception:
-            pass
+        self._call_ui(
+            "update_batch_run_ui",
+            state,
+            account,
+            int(completed),
+            int(total),
+            int(skipped),
+            round(float(wait_seconds), 1),
+        )
 
     def _select_account_for_batch(self, account_id):
         """Switch backend context and refresh the GUI for a batch account."""
         self.account_manager.select(account_id)
-        self._rebuild_account_context()
+        self._rebuild_account_context(account_id)
         self._broadcast_account_ui()
 
     def _batch_random(self):
@@ -1042,11 +1368,15 @@ class AutoRewarderAPI:
         try:
             return self.global_settings.get_batch_pacing()
         except Exception as e:
-            self.log(f"[WARNING] Could not read batch pacing, using defaults: {e}")
+            self.log(
+                f"[WARNING] Could not read batch pacing, using defaults: {short_error(e)}"
+            )
             return default_batch_pacing()
 
-    def _new_batch_eta(self, plans, phase_gap_range, include_daily_tasks):
-        """Set up the time-left estimate for a planned batch."""
+    def _new_batch_eta(
+        self, plans, phase_gap_range, include_daily_tasks, schedules_by_id=None
+    ):
+        """Set up the time-left estimate for a planned batch without extra unguarded reads."""
         try:
             delay = self.global_settings.get_manual_search_delay()
         except Exception:
@@ -1055,17 +1385,25 @@ class AutoRewarderAPI:
             delay, self._behavior_options()["random_search_pauses"]
         )
 
-        # Advanced Scheduling spreads an account over its run duration, so
-        # that, not the search count, decides how long it takes.
         timed = {}
         for plan in plans:
-            schedule = self._get_account_schedule(plan.account["id"])
+            aid = plan.account["id"]
+            if schedules_by_id is not None and aid in schedules_by_id:
+                schedule = schedules_by_id[aid]
+            else:
+                try:
+                    schedule = self._get_account_schedule(aid)
+                except Exception as e:
+                    self.log(
+                        f"[WARNING] Could not read schedule for ETA of '{aid}': {short_error(e)}"
+                    )
+                    schedule = {}
             if schedule.get("enabled") and schedule.get("advancedScheduling"):
                 try:
                     hours = max(1.0, float(schedule.get("runDuration", 3)))
                 except (TypeError, ValueError):
                     hours = 3.0
-                timed[plan.account["id"]] = hours * 3600
+                timed[aid] = hours * 3600
 
         # sample_pause draws from Beta(2, 4), whose mean is a third of the range.
         phase_gap_mean = 0.0
@@ -1092,22 +1430,21 @@ class AutoRewarderAPI:
             self.log(
                 f"Batch time left: about {format_eta(seconds)} (done around {done_at})."
             )
-        if self._webview_window:
-            try:
-                self._webview_window.evaluate_js(
-                    "typeof update_batch_eta === 'function' && "
-                    f"update_batch_eta({seconds:.0f})"
-                )
-            except Exception:
-                pass
+        self._call_ui("update_batch_eta", round(float(seconds)))
 
-    def _on_search_done(self, _succeeded):
-        """Called by the search loop after each search; advances the batch estimate."""
+    def _on_search_done(self, succeeded):
+        """Called by the search loop after each search; advances ETA and progress."""
         eta = getattr(self, "_batch_eta", None)
-        if eta is None:
-            return
-        eta.search_done()
-        self._report_batch_eta()
+        if eta is not None:
+            eta.search_done()
+            self._report_batch_eta()
+
+        prog = getattr(self, "_active_progress", None)
+        if prog is not None:
+            if succeeded:
+                prog["done"] = min(prog["total"], prog["done"] + 1)
+            ratio = min(1.0, prog["done"] / prog["total"]) if prog["total"] > 0 else 1.0
+            self._notify_account_run_state(prog["account_id"], "running", ratio)
 
     def _log_batch_plan(self, plans, pacing):
         """Write the order and counts the batch is about to use to the log."""
@@ -1125,87 +1462,181 @@ class AutoRewarderAPI:
             steps.append(f"{plan.account['label']} ({', '.join(parts)})")
         self.log("Batch plan: " + " → ".join(steps))
 
+    def _empty_batch_result(self, status, failed_account_id=None):
+        return {
+            "status": status,
+            "completed_account_ids": [],
+            "skipped_account_ids": [],
+            "failed_accounts": [],
+            "daily_task_failure_accounts": [],
+            "retried_account_ids": [],
+            "failed_account_id": failed_account_id,
+        }
+
     def run_all_accounts(self, include_daily_tasks=False):
         """
-        Run every ready account in turn, resuming completed accounts by date.
+        Run every ready account in turn, retrying missing work once at the end.
 
-        With batch pacing on (the default) the accounts run in a shuffled
-        order, with a pause of several minutes between them, slightly varied
-        search counts and a mixed PC/Mobile order. See batch_pacing.py.
+        One account failing (shortfall, browser error, unreadable meta, or
+        exception) never stops the others. Only Stop ends the batch early.
         """
-        if not self._run_lock.acquire(blocking=False):
+        if not self._run_lock.locked() and not self._page_choices_current():
             self._notify_batch_ui("idle")
-            return {
-                "status": "busy",
-                "completed_account_ids": [],
-                "skipped_account_ids": [],
-                "failed_account_id": None,
-            }
+            res = self._empty_batch_result("failed")
+            res["error"] = "settings_unreadable"
+            return res
+        if not self._run_lock.acquire(blocking=False):
+            return self._empty_batch_result("busy")
 
+        self._reset_stop()
+        keep_awake(True)
         lease = None
-        original_account_id = self.account_manager.current_id()
+        original_account_id = None
         completed = []
+        marked_accounts = set()
         skipped = []
+        failed_accounts = []
         daily_task_failure_accounts = []
+        retried_account_ids = []
+        batch_run_id = uuid.uuid4().hex[:12]
+        account_dates = {}
+        interrupted_account_id = None
+        stopped_early = False
+
         try:
-            active = self.run_coordinator.active_run()
-            if active is not None:
+            try:
+                original_account_id = self.account_manager.current_id()
+            except Exception:
+                original_account_id = None
+
+            # FR5: single 60 s deadline loop — stop every scheduled run that grabs
+            # the lock, honor Stop immediately, wait on unreadable/initializing locks.
+            wait_deadline = time.monotonic() + 60.0
+            stop_requested_at = {}
+            while True:
+                if self._stop_event.is_set():
+                    self.log("Batch stopped while waiting for the scheduled run.")
+                    self._notify_batch_ui("idle")
+                    return self._empty_batch_result("stopped")
+                active = self.run_coordinator.active_run()
+                if active is None:
+                    lease = self.run_coordinator.acquire(RUN_ORIGIN_BATCH)
+                    if lease is not None:
+                        break
+                    if time.monotonic() >= wait_deadline:
+                        self._notify_batch_ui("idle")
+                        return self._empty_batch_result("busy")
+                    continue
+                if active.get("unreadable") or active.get("initializing"):
+                    if time.monotonic() >= wait_deadline:
+                        self._notify_batch_ui("idle")
+                        return self._empty_batch_result("busy")
+                    if self._stop_event.wait(0.2):
+                        self.log("Batch stopped while waiting for the active run.")
+                        self._notify_batch_ui("idle")
+                        return self._empty_batch_result("stopped")
+                    continue
                 if active.get("origin") != RUN_ORIGIN_SCHEDULED:
-                    return {
-                        "status": "busy",
-                        "completed_account_ids": completed,
-                        "skipped_account_ids": skipped,
-                        "failed_account_id": None,
-                    }
-                self.log("Stopping scheduled run before starting account batch…")
-                if not self.run_coordinator.request_stop_for_scheduled():
-                    return {
-                        "status": "busy",
-                        "completed_account_ids": completed,
-                        "skipped_account_ids": skipped,
-                        "failed_account_id": None,
-                    }
-                if not self.run_coordinator.wait_for_release(timeout=60):
-                    return {
-                        "status": "busy",
-                        "completed_account_ids": completed,
-                        "skipped_account_ids": skipped,
-                        "failed_account_id": None,
-                    }
+                    self._notify_batch_ui("idle")
+                    return self._empty_batch_result("busy")
+                sid = active.get("session_id")
+                now = time.monotonic()
+                last_req = stop_requested_at.get(sid)
+                if last_req is None or (now - last_req) >= 3.0:
+                    if last_req is None:
+                        self.log(
+                            "Stopping scheduled run before starting account batch…"
+                        )
+                    try:
+                        self.run_coordinator.request_stop_for_scheduled()
+                    except OSError as e:
+                        self.log(
+                            f"[WARNING] Could not signal scheduled run to stop: {short_error(e)}"
+                        )
+                    stop_requested_at[sid] = now
+                remaining = wait_deadline - now
+                if remaining <= 0:
+                    self._notify_batch_ui("idle")
+                    return self._empty_batch_result("busy")
+                slice_s = min(0.2, remaining)
+                self.run_coordinator.wait_for_release(
+                    slice_s, interval=0.05, stop_event=self._stop_event
+                )
 
-            lease = self.run_coordinator.acquire(RUN_ORIGIN_BATCH)
-            if lease is None:
-                return {
-                    "status": "busy",
-                    "completed_account_ids": completed,
-                    "skipped_account_ids": skipped,
-                    "failed_account_id": None,
-                }
-
-            self._stop_event.clear()
-            ready_accounts = [
-                account
-                for account in self.account_manager.list()
-                if account.get("id") and account.get("first_setup_done")
-            ]
+            all_accounts = None
+            list_deadline = time.monotonic() + 3.0
+            last_list_err = None
+            while True:
+                try:
+                    all_accounts = self.account_manager.list()
+                    break
+                except OSError as e:
+                    last_list_err = e
+                    if time.monotonic() >= list_deadline:
+                        break
+                    if self._stop_event.wait(0.25):
+                        self.log("Batch stopped while reading the accounts list.")
+                        self._notify_batch_ui("idle")
+                        return self._empty_batch_result("stopped")
+            if all_accounts is None:
+                self.log(
+                    f"[ERROR] Could not read accounts list: {short_error(last_list_err)}"
+                )
+                self._notify_batch_ui("idle")
+                res = self._empty_batch_result("failed")
+                res["error"] = "account_unreadable"
+                return res
             runnable_accounts = []
-            for account in ready_accounts:
-                account_id = account["id"]
-                if self._is_account_completed_today(account_id):
+            plan_failed_accounts = []
+            for account in all_accounts:
+                account_id = account.get("id")
+                label = account.get("label") or account_id or "Account"
+                if not account_id:
+                    continue
+                if account.get("unreadable"):
+                    self.log(
+                        f"[WARNING] '{label}': account metadata is unreadable. "
+                        "Will retry planning at the end of the batch."
+                    )
+                    plan_failed_accounts.append(account)
+                    continue
+                if not account.get("first_setup_done"):
+                    continue
+                try:
+                    done_today = bool(self._is_account_completed_today(account_id))
+                except Exception as e:
+                    self.log(
+                        f"[WARNING] Could not check today's status for '{label}': {short_error(e)}"
+                    )
+                    plan_failed_accounts.append(account)
+                    continue
+                if done_today:
                     skipped.append(account_id)
-                    self.log(f"Skipping '{account['label']}': completed today.")
+                    self.log(f"Skipping '{label}': completed today.")
                 else:
                     runnable_accounts.append(account)
 
             pacing = self._get_batch_pacing()
-            counts = {
-                account["id"]: self._get_batch_query_counts(
-                    self._get_account_schedule(account["id"])
-                )
-                for account in runnable_accounts
-            }
+            counts = {}
+            schedules_by_id = {}
+            plannable_accounts = []
+            for account in runnable_accounts:
+                account_id = account["id"]
+                label = account.get("label") or account_id
+                try:
+                    schedule = self._get_account_schedule(account_id)
+                    schedules_by_id[account_id] = schedule
+                    counts[account_id] = self._get_batch_query_counts(schedule)
+                    plannable_accounts.append(account)
+                except Exception as e:
+                    self.log(
+                        f"[WARNING] Could not read schedule for '{label}': {short_error(e)}. "
+                        "Will retry planning at the end of the batch."
+                    )
+                    plan_failed_accounts.append(account)
+
             plans = plan_batch(
-                runnable_accounts, counts, pacing, rng=self._batch_random()
+                plannable_accounts, counts, pacing, rng=self._batch_random()
             )
             self._log_batch_plan(plans, pacing)
             phase_gap_range = (
@@ -1214,30 +1645,100 @@ class AutoRewarderAPI:
                 else None
             )
             self._batch_eta = self._new_batch_eta(
-                plans, phase_gap_range, bool(include_daily_tasks)
+                plans,
+                phase_gap_range,
+                bool(include_daily_tasks),
+                schedules_by_id=schedules_by_id,
             )
             self._report_batch_eta(log=True)
 
-            total = len(plans)
+            total = len(plans) + len(plan_failed_accounts)
             skipped_count = len(skipped)
             self._notify_batch_ui(
                 "running", completed=0, total=total, skipped=skipped_count
             )
 
-            for plan in plans:
+            task_flags = self._safe_task_flags(include_daily_tasks)
+            retry_queue = []
+            progress_tracker = {}
+
+            def _try_mark(account_id, run_date):
+                if account_id in marked_accounts:
+                    return
+                self._run_started_date = run_date
+                self._mark_account_completed_today(account_id)
+                marked_accounts.add(account_id)
+
+            def _sort_unfinished_item(item):
+                """Sort one unfinished queue item into completed+daily_failure or failed_accounts (FR2)."""
+                acc = item["account"]
+                aid = acc["id"]
+                lbl = acc.get("label") or aid
+                if item["plan"] is None:
+                    failed_accounts.append(
+                        {
+                            "id": aid,
+                            "label": lbl,
+                            "error": item["error"],
+                            "missing": None,
+                        }
+                    )
+                    return
+                miss = missing_work(item["plan"], item["outcome"], item["tasks_state"])
+                if (
+                    miss["pc"] == 0
+                    and miss["mobile"] == 0
+                    and item["kind"] != "marker_only"
+                    and aid in marked_accounts
+                ):
+                    if aid not in completed:
+                        completed.append(aid)
+                    if miss["daily"] or miss["visual"]:
+                        daily_task_failure_accounts.append(
+                            {"id": aid, "label": lbl, "missing": miss}
+                        )
+                elif (
+                    miss["pc"] == 0
+                    and miss["mobile"] == 0
+                    and aid not in marked_accounts
+                ):
+                    failed_accounts.append(
+                        {
+                            "id": aid,
+                            "label": lbl,
+                            "error": "marker_not_saved",
+                            "missing": miss,
+                        }
+                    )
+                else:
+                    failed_accounts.append(
+                        {
+                            "id": aid,
+                            "label": lbl,
+                            "error": item["error"],
+                            "missing": miss,
+                        }
+                    )
+
+            for main_idx, plan in enumerate(plans):
                 account = plan.account
                 account_id = account["id"]
+                label = account.get("label") or account_id
+
+                if self._stop_event.is_set():
+                    stopped_early = True
+                    break
 
                 if plan.gap_before > 0:
                     self._batch_eta.start_wait(account_id)
                     self.log(
                         f"Waiting {format_duration(plan.gap_before)} before "
-                        f"starting '{account['label']}'…"
+                        f"starting '{label}'…"
                     )
                     self._notify_batch_ui(
                         "waiting",
-                        account["label"],
-                        completed=len(completed),
+                        label,
+                        completed=main_idx,
                         total=total,
                         skipped=skipped_count,
                         wait_seconds=plan.gap_before,
@@ -1245,92 +1746,539 @@ class AutoRewarderAPI:
                     self._report_batch_eta()
                     if self._sleep_with_stop(plan.gap_before):
                         self.log("Batch stopped while waiting for the next account.")
-                        return {
-                            "status": "stopped",
-                            "completed_account_ids": completed,
-                            "skipped_account_ids": skipped,
-                            "failed_account_id": None,
-                            "error": None,
-                            "daily_task_failure_accounts": daily_task_failure_accounts,
-                        }
+                        stopped_early = True
+                        interrupted_account_id = None
+                        break
 
-                self._select_account_for_batch(account_id)
+                account_dates[account_id] = date.today().isoformat()
+                self._run_started_date = account_dates[account_id]
+                self._current_batch_merge_key = f"{batch_run_id}:{account_id}"
+                planned_total = max(0, plan.pc_count + plan.mobile_count)
+                progress_tracker[account_id] = {
+                    "account_id": account_id,
+                    "done": 0,
+                    "total": planned_total,
+                }
+                self._active_progress = progress_tracker[account_id]
                 self._notify_batch_ui(
                     "running",
-                    account["label"],
-                    completed=len(completed),
+                    label,
+                    completed=main_idx,
                     total=total,
                     skipped=skipped_count,
                 )
-                pc_count, mobile_count = plan.pc_count, plan.mobile_count
+                self._notify_account_run_state(
+                    account_id, "running", 0.0 if planned_total > 0 else None
+                )
                 self._batch_eta.start_account(account_id)
                 self._report_batch_eta(log=True)
-                outcome = self._run_current_account(
-                    pc_count,
-                    mobile_count,
-                    include_daily_tasks=bool(include_daily_tasks),
-                    mobile_first=plan.mobile_first,
-                    phase_gap_range=phase_gap_range,
-                )
-                daily_task_only_failure = (
-                    bool(include_daily_tasks)
-                    and not outcome.get("stopped")
-                    and not self._stop_event.is_set()
-                    and outcome.get("error") in _DAILY_TASK_FAILURE_ERRORS
-                    and outcome.get("pc_completed") == pc_count
-                    and outcome.get("mobile_completed") == mobile_count
-                )
-                self._batch_eta.finish_account(account_id)
-                if outcome.get("completed") or daily_task_only_failure:
-                    self._mark_account_completed_today(account_id)
-                    completed.append(account_id)
-                    if daily_task_only_failure:
-                        daily_task_failure_accounts.append(
-                            {"id": account_id, "label": account["label"]}
-                        )
-                        self.log(
-                            f"[WARNING] Daily Tasks failed for '{account['label']}', "
-                            "but all searches completed. Continuing the batch."
-                        )
-                    else:
-                        self.log(f"Completed '{account['label']}'.")
-                    continue
 
-                stopped = bool(outcome.get("stopped") or self._stop_event.is_set())
-                status = "stopped" if stopped else "failed"
-                if stopped:
-                    self.log(f"Batch stopped at '{account['label']}'.")
-                else:
-                    self.log(
-                        f"[ERROR] Batch failed at '{account['label']}': "
-                        f"{outcome.get('error') or 'unknown error'}"
+                outcome = {
+                    "completed": False,
+                    "stopped": False,
+                    "error": None,
+                    "pc_completed": 0,
+                    "mobile_completed": 0,
+                    "daily_success": None,
+                }
+                visual_settled = False
+                self._visual_search_settled = False
+                try:
+                    self._select_account_for_batch(account_id)
+                    outcome = self._run_current_account(
+                        plan.pc_count,
+                        plan.mobile_count,
+                        include_daily_tasks=bool(include_daily_tasks),
+                        mobile_first=plan.mobile_first,
+                        phase_gap_range=phase_gap_range,
                     )
+                    visual_settled = bool(
+                        getattr(self, "_visual_search_settled", False)
+                    )
+                except Exception as e:
+                    outcome["error"] = f"exception: {short_error(e)}"
+                    self.log(
+                        f"[WARNING] '{label}' hit an error: {short_error(e)}. "
+                        "Moving on, will retry at the end."
+                    )
+                finally:
+                    self._active_progress = None
+                    self._current_batch_merge_key = None
+
+                self._batch_eta.finish_account(account_id)
+                if outcome.get("stopped") or self._stop_event.is_set():
+                    self.log(f"Batch stopped at '{label}'.")
+                    stopped_early = True
+                    interrupted_account_id = account_id
+                    break
+
+                tasks_state = {**task_flags, "visual_settled": visual_settled}
+                missing = missing_work(plan, outcome, tasks_state)
+                done_searches = max(0, int(outcome.get("pc_completed") or 0)) + max(
+                    0, int(outcome.get("mobile_completed") or 0)
+                )
+                progress_tracker[account_id]["done"] = min(
+                    planned_total,
+                    max(progress_tracker[account_id]["done"], done_searches),
+                )
+                ratio = (
+                    min(1.0, progress_tracker[account_id]["done"] / planned_total)
+                    if planned_total > 0
+                    else 1.0
+                )
+
+                searches_done = missing["pc"] == 0 and missing["mobile"] == 0
+                tasks_done = not missing["daily"] and not missing["visual"]
+
+                if searches_done and tasks_done:
+                    try:
+                        _try_mark(account_id, account_dates[account_id])
+                        completed.append(account_id)
+                        self._notify_account_run_state(account_id, "done", 1.0)
+                        self.log(f"Completed '{label}'.")
+                    except Exception as e:
+                        self.log(
+                            f"[WARNING] Could not save completion marker for '{label}': {short_error(e)}. "
+                            "Will retry saving it at the end."
+                        )
+                        self._notify_account_run_state(account_id, "failed", ratio)
+                        retry_queue.append(
+                            {
+                                "kind": "marker_only",
+                                "account": account,
+                                "plan": plan,
+                                "outcome": dict(outcome),
+                                "tasks_state": tasks_state,
+                                "error": "marker_not_saved",
+                            }
+                        )
+                else:
+                    if searches_done:
+                        try:
+                            _try_mark(account_id, account_dates[account_id])
+                        except Exception as e:
+                            self.log(
+                                f"[WARNING] Could not save completion marker for '{label}': {short_error(e)}."
+                            )
+                    err = outcome.get("error") or (
+                        "daily_tasks_failed" if searches_done else "search_incomplete"
+                    )
+                    self._notify_account_run_state(account_id, "failed", ratio)
+                    self.log(
+                        f"[WARNING] '{label}' incomplete ({_describe_missing(missing, err)}). "
+                        "Moving on, will retry at the end."
+                    )
+                    retry_queue.append(
+                        {
+                            "kind": "work",
+                            "account": account,
+                            "plan": plan,
+                            "outcome": dict(outcome),
+                            "tasks_state": tasks_state,
+                            "error": err,
+                        }
+                    )
+
+            for account in plan_failed_accounts:
+                retry_queue.append(
+                    {
+                        "kind": "plan_failed",
+                        "account": account,
+                        "plan": None,
+                        "outcome": None,
+                        "tasks_state": {**task_flags, "visual_settled": False},
+                        "error": "plan_failed",
+                    }
+                )
+
+            if stopped_early:
+                for item in retry_queue:
+                    if item["account"]["id"] == interrupted_account_id:
+                        continue
+                    _sort_unfinished_item(item)
                 return {
-                    "status": status,
+                    "status": "stopped",
                     "completed_account_ids": completed,
                     "skipped_account_ids": skipped,
-                    "failed_account_id": account_id,
-                    "error": outcome.get("error"),
+                    "failed_accounts": failed_accounts,
                     "daily_task_failure_accounts": daily_task_failure_accounts,
+                    "retried_account_ids": retried_account_ids,
+                    "failed_account_id": interrupted_account_id,
+                    "error": None,
                 }
 
-            if daily_task_failure_accounts:
-                labels = ", ".join(
-                    account["label"] for account in daily_task_failure_accounts
+            # ----- Retry pass (at most once per account) -----
+            retry_gap_range = (
+                (pacing["account_gap_min"], pacing["account_gap_max"])
+                if pacing["enabled"]
+                else None
+            )
+            retry_total = len(retry_queue)
+            for retry_idx, item in enumerate(retry_queue):
+                if self._stop_event.is_set():
+                    stopped_early = True
+                    interrupted_account_id = None
+                    for rem in retry_queue[retry_idx:]:
+                        _sort_unfinished_item(rem)
+                    break
+
+                account = item["account"]
+                account_id = account["id"]
+                label = account.get("label") or account_id
+                kind = item["kind"]
+
+                if retry_gap_range:
+                    gap = 60.0 * sample_pause(
+                        *retry_gap_range, rng=self._batch_random()
+                    )
+                    if gap > 0:
+                        self.log(
+                            f"Waiting {format_duration(gap)} before retrying '{label}'…"
+                        )
+                        self._notify_batch_ui(
+                            "waiting",
+                            f"Retrying {label}",
+                            completed=retry_idx,
+                            total=retry_total,
+                            skipped=skipped_count,
+                            wait_seconds=gap,
+                        )
+                        if self._sleep_with_stop(gap):
+                            self.log("Batch stopped while waiting to retry an account.")
+                            stopped_early = True
+                            interrupted_account_id = None
+                            for rem in retry_queue[retry_idx:]:
+                                _sort_unfinished_item(rem)
+                            break
+
+                retried_account_ids.append(account_id)
+                self._notify_batch_ui(
+                    "running",
+                    f"Retrying {label}",
+                    completed=retry_idx,
+                    total=retry_total,
+                    skipped=skipped_count,
                 )
+
+                if kind == "marker_only":
+                    try:
+                        _try_mark(account_id, account_dates[account_id])
+                        completed.append(account_id)
+                        self._notify_account_run_state(account_id, "done", 1.0)
+                        self.log(f"Saved completion marker for '{label}' on retry.")
+                    except Exception as e:
+                        self.log(
+                            f"[ERROR] Still could not save completion marker for '{label}': {short_error(e)}"
+                        )
+                        failed_accounts.append(
+                            {
+                                "id": account_id,
+                                "label": label,
+                                "error": "marker_not_saved",
+                                "missing": {
+                                    "pc": 0,
+                                    "mobile": 0,
+                                    "daily": False,
+                                    "visual": False,
+                                },
+                            }
+                        )
+                        self._notify_account_run_state(account_id, "failed", 1.0)
+                    continue
+
+                if kind == "plan_failed":
+                    try:
+                        fresh = self.account_manager.get(account_id)
+                        if fresh is None:
+                            raise ValueError("account not found")
+                        if fresh.get("unreadable"):
+                            raise OSError("account metadata unreadable")
+                        if not fresh.get("first_setup_done"):
+                            self.log(f"Skipping '{label}': first setup not completed.")
+                            continue
+                        account = fresh
+                        schedule = self._get_account_schedule(account_id)
+                        if (
+                            schedule.get("last_triggered_date")
+                            == date.today().isoformat()
+                        ):
+                            skipped.append(account_id)
+                            self.log(f"Skipping '{label}': completed today.")
+                            continue
+                        pc_c, mob_c = self._get_batch_query_counts(schedule)
+                        item["plan"] = AccountPlan(
+                            account=account,
+                            pc_count=pc_c,
+                            mobile_count=mob_c,
+                            gap_before=0.0,
+                            mobile_first=False,
+                        )
+                        item["outcome"] = {
+                            "completed": False,
+                            "stopped": False,
+                            "error": None,
+                            "pc_completed": 0,
+                            "mobile_completed": 0,
+                            "daily_success": None,
+                        }
+                        item["tasks_state"] = {**task_flags, "visual_settled": False}
+                        account_dates[account_id] = date.today().isoformat()
+                    except Exception as e:
+                        self.log(
+                            f"[ERROR] Could not plan '{label}' on retry: {short_error(e)}"
+                        )
+                        failed_accounts.append(
+                            {
+                                "id": account_id,
+                                "label": label,
+                                "error": "plan_failed",
+                                "missing": None,
+                            }
+                        )
+                        self._notify_account_run_state(account_id, "failed", None)
+                        continue
+
+                plan = item["plan"]
+                combined_outcome = dict(item["outcome"])
+                combined_tasks = dict(item["tasks_state"])
+                missing = missing_work(plan, combined_outcome, combined_tasks)
+                self._batch_eta.add_retry(
+                    account_id,
+                    missing["pc"],
+                    missing["mobile"],
+                    include_daily=bool(missing["daily"] or missing["visual"]),
+                    gap_before=0.0,
+                )
+                self._batch_eta.start_account(account_id)
+                self._report_batch_eta()
+
+                self._run_started_date = account_dates.get(
+                    account_id, date.today().isoformat()
+                )
+                self._current_batch_merge_key = f"{batch_run_id}:{account_id}"
+                planned_total = max(0, plan.pc_count + plan.mobile_count)
+                already_done = max(
+                    0, int(combined_outcome.get("pc_completed") or 0)
+                ) + max(0, int(combined_outcome.get("mobile_completed") or 0))
+                progress_tracker[account_id] = {
+                    "account_id": account_id,
+                    "done": min(planned_total, already_done),
+                    "total": planned_total,
+                }
+                self._active_progress = progress_tracker[account_id]
+                self._notify_account_run_state(
+                    account_id,
+                    "running",
+                    (
+                        min(1.0, progress_tracker[account_id]["done"] / planned_total)
+                        if planned_total > 0
+                        else None
+                    ),
+                )
+
+                last_err = item["error"]
+                stopped_in_retry = False
+                ran_retry_step = False
+                try:
+                    self._select_account_for_batch(account_id)
+                    self._reset_session_state()
+
+                    if missing["pc"] > 0 or missing["mobile"] > 0:
+                        ran_retry_step = True
+                        self.log(
+                            f"Retrying '{label}': {missing['pc']} PC, "
+                            f"{missing['mobile']} Mobile."
+                        )
+                        r_out = self._run_current_account(
+                            missing["pc"],
+                            missing["mobile"],
+                            include_daily_tasks=False,
+                            mobile_first=False,
+                            phase_gap_range=phase_gap_range,
+                            allow_advanced=False,
+                            record_stats=False,
+                        )
+                        combined_outcome["pc_completed"] = int(
+                            combined_outcome.get("pc_completed") or 0
+                        ) + int(r_out.get("pc_completed") or 0)
+                        combined_outcome["mobile_completed"] = int(
+                            combined_outcome.get("mobile_completed") or 0
+                        ) + int(r_out.get("mobile_completed") or 0)
+                        if r_out.get("error"):
+                            last_err = r_out["error"]
+                        if r_out.get("stopped") or self._stop_event.is_set():
+                            stopped_in_retry = True
+
+                    if not stopped_in_retry and (missing["daily"] or missing["visual"]):
+                        ran_retry_step = True
+                        self.log(
+                            f"Retrying tasks for '{label}': "
+                            f"daily={missing['daily']}, visual={missing['visual']}."
+                        )
+                        self._visual_search_settled = False
+                        d_out = self._run_daily_only(
+                            run_daily=missing["daily"],
+                            run_visual=missing["visual"],
+                        )
+                        if missing["daily"] and d_out.get("daily_success") is not None:
+                            combined_outcome["daily_success"] = d_out["daily_success"]
+                        if missing["visual"] and getattr(
+                            self, "_visual_search_settled", False
+                        ):
+                            combined_tasks["visual_settled"] = True
+                        if d_out.get("error"):
+                            last_err = d_out["error"]
+                        if d_out.get("stopped") or self._stop_event.is_set():
+                            stopped_in_retry = True
+                except Exception as e:
+                    last_err = f"exception: {short_error(e)}"
+                    self.log(f"[ERROR] Retry failed for '{label}': {short_error(e)}")
+                finally:
+                    if ran_retry_step:
+                        pre_missing = missing_work(
+                            plan, combined_outcome, combined_tasks
+                        )
+                        pre_ok = (
+                            pre_missing["pc"] == 0
+                            and pre_missing["mobile"] == 0
+                            and not pre_missing["daily"]
+                            and not pre_missing["visual"]
+                        )
+                        final_stats_outcome = {
+                            "completed": pre_ok and not stopped_in_retry,
+                            "stopped": stopped_in_retry,
+                            "error": (
+                                None if pre_ok else (last_err or "retry_incomplete")
+                            ),
+                        }
+                        self._record_session_stats(outcome=final_stats_outcome)
+                    self._active_progress = None
+                    self._current_batch_merge_key = None
+                    self._batch_eta.finish_account(account_id)
+
+                if stopped_in_retry:
+                    self.log(f"Batch stopped during retry of '{label}'.")
+                    stopped_early = True
+                    interrupted_account_id = account_id
+                    rem_start = retry_idx + 1
+                    for rem in retry_queue[rem_start:]:
+                        _sort_unfinished_item(rem)
+                    break
+
+                still_missing = missing_work(plan, combined_outcome, combined_tasks)
+                searches_done = (
+                    still_missing["pc"] == 0 and still_missing["mobile"] == 0
+                )
+                tasks_done = not still_missing["daily"] and not still_missing["visual"]
+
+                if searches_done:
+                    try:
+                        _try_mark(account_id, self._run_started_date)
+                    except Exception as e:
+                        self.log(
+                            f"[ERROR] Could not save completion marker for '{label}': {short_error(e)}"
+                        )
+                        failed_accounts.append(
+                            {
+                                "id": account_id,
+                                "label": label,
+                                "error": "marker_not_saved",
+                                "missing": still_missing,
+                            }
+                        )
+                        self._notify_account_run_state(account_id, "failed", 1.0)
+                        continue
+                    completed.append(account_id)
+                    if not tasks_done:
+                        daily_task_failure_accounts.append(
+                            {
+                                "id": account_id,
+                                "label": label,
+                                "missing": still_missing,
+                            }
+                        )
+                        self._notify_account_run_state(account_id, "failed", 1.0)
+                    else:
+                        self._notify_account_run_state(account_id, "done", 1.0)
+                else:
+                    failed_accounts.append(
+                        {
+                            "id": account_id,
+                            "label": label,
+                            "error": last_err or "search_incomplete",
+                            "missing": still_missing,
+                        }
+                    )
+                    final_done = int(combined_outcome.get("pc_completed") or 0) + int(
+                        combined_outcome.get("mobile_completed") or 0
+                    )
+                    ratio = (
+                        min(1.0, final_done / planned_total)
+                        if planned_total > 0
+                        else 0.0
+                    )
+                    self._notify_account_run_state(account_id, "failed", ratio)
+
+            if stopped_early:
+                return {
+                    "status": "stopped",
+                    "completed_account_ids": completed,
+                    "skipped_account_ids": skipped,
+                    "failed_accounts": failed_accounts,
+                    "daily_task_failure_accounts": daily_task_failure_accounts,
+                    "retried_account_ids": retried_account_ids,
+                    "failed_account_id": interrupted_account_id,
+                    "error": None,
+                }
+
+            # One plain summary line naming each account and what is missing.
+            summary_parts = []
+            for f in failed_accounts:
+                summary_parts.append(
+                    f"{f['label']}: {_describe_missing(f.get('missing'), f.get('error'))}"
+                )
+            for d in daily_task_failure_accounts:
+                miss_txt = _describe_missing(d.get("missing"), "daily_tasks_failed")
+                summary_parts.append(f"{d['label']}: {miss_txt}")
+            if summary_parts:
                 self.log(
-                    "[WARNING] Batch completed with Daily Tasks needing attention for: "
-                    f"{labels}."
+                    "[WARNING] Batch summary — "
+                    + f"{len(completed)} completed, {len(skipped)} skipped, "
+                    + f"{len(failed_accounts)} failed. Needs attention: "
+                    + "; ".join(summary_parts)
+                    + "."
                 )
+            else:
+                self.log(
+                    f"Batch summary — {len(completed)} completed, "
+                    f"{len(skipped)} skipped, 0 failed."
+                )
+
+            # Preserve plan order in completed_account_ids after retry.
+            plan_order = [p.account["id"] for p in plans] + [
+                a["id"] for a in plan_failed_accounts
+            ]
+            completed_set = set(completed)
+            completed = [aid for aid in plan_order if aid in completed_set] + [
+                aid for aid in completed if aid not in plan_order
+            ]
+
             return {
                 "status": "completed",
                 "completed_account_ids": completed,
                 "skipped_account_ids": skipped,
-                "failed_account_id": None,
+                "failed_accounts": failed_accounts,
                 "daily_task_failure_accounts": daily_task_failure_accounts,
+                "retried_account_ids": retried_account_ids,
+                "failed_account_id": (
+                    failed_accounts[0]["id"] if failed_accounts else None
+                ),
             }
         finally:
             self._batch_eta = None
+            self._active_progress = None
+            self._current_batch_merge_key = None
+            self._run_started_date = None
             if original_account_id is not None:
                 try:
                     self._select_account_for_batch(original_account_id)
@@ -1339,6 +2287,7 @@ class AutoRewarderAPI:
             self._notify_batch_ui("idle")
             if lease is not None:
                 lease.release()
+            keep_awake(False)
             self._run_lock.release()
 
     def get_schedule(self, account_id):
@@ -1348,20 +2297,50 @@ class AutoRewarderAPI:
         return AccountMetaManager(account_id).get_schedule()
 
     def get_all_schedules(self):
-        """Return [{id, label, first_setup_done, schedule, dashboard_variant, search_profile}] for the settings modal."""
+        """Return schedule rows for Settings; a locked meta.json marks only that row unreadable."""
         result = []
         for acc in self.account_manager.list():
+            if acc.get("unreadable"):
+                result.append(
+                    {
+                        "id": acc["id"],
+                        "label": acc["label"],
+                        "first_setup_done": False,
+                        "schedule": None,
+                        "dashboard_variant": None,
+                        "search_profile": None,
+                        "unreadable": True,
+                    }
+                )
+                continue
             meta = AccountMetaManager(acc["id"])
-            result.append(
-                {
-                    "id": acc["id"],
-                    "label": acc["label"],
-                    "first_setup_done": acc["first_setup_done"],
-                    "schedule": meta.get_schedule(),
-                    "dashboard_variant": meta.get_dashboard_variant(),
-                    "search_profile": meta.get_search_profile(),
-                }
-            )
+            try:
+                result.append(
+                    {
+                        "id": acc["id"],
+                        "label": acc["label"],
+                        "first_setup_done": acc["first_setup_done"],
+                        "schedule": meta.get_schedule(),
+                        "dashboard_variant": meta.get_dashboard_variant(),
+                        "search_profile": meta.get_search_profile(),
+                        "unreadable": False,
+                    }
+                )
+            except OSError as e:
+                self.log(
+                    f"[WARNING] Could not read schedule for '{acc.get('label') or acc['id']}': {short_error(e)}"
+                )
+                result.append(
+                    {
+                        "id": acc["id"],
+                        "label": acc["label"],
+                        "first_setup_done": acc["first_setup_done"],
+                        "schedule": None,
+                        "dashboard_variant": None,
+                        "search_profile": None,
+                        "unreadable": True,
+                    }
+                )
         return result
 
     def get_dashboard_variant(self, account_id):
@@ -1421,6 +2400,57 @@ class AutoRewarderAPI:
         def _pick(key, default):
             return payload[key] if key in payload else default
 
+        schedule_fields = (
+            "enabled",
+            "advancedScheduling",
+            "runDuration",
+            "queriesPerHour",
+            "queries_pc",
+            "queries_mobile",
+            "run_time",
+        )
+        changed = any(
+            new_val != current.get(key)
+            for key, new_val in (
+                ("enabled", bool(_pick("enabled", current["enabled"]))),
+                (
+                    "advancedScheduling",
+                    bool(_pick("advancedScheduling", current["advancedScheduling"])),
+                ),
+                (
+                    "runDuration",
+                    max(1, min(24, int(_pick("runDuration", current["runDuration"])))),
+                ),
+                (
+                    "queriesPerHour",
+                    max(
+                        1,
+                        min(
+                            99, int(_pick("queriesPerHour", current["queriesPerHour"]))
+                        ),
+                    ),
+                ),
+                (
+                    "queries_pc",
+                    max(0, min(130, int(_pick("queries_pc", current["queries_pc"])))),
+                ),
+                (
+                    "queries_mobile",
+                    max(
+                        0,
+                        min(
+                            99, int(_pick("queries_mobile", current["queries_mobile"]))
+                        ),
+                    ),
+                ),
+                (
+                    "run_time",
+                    _normalize_run_time(_pick("run_time", current.get("run_time"))),
+                ),
+            )
+            if key in schedule_fields
+        )
+
         new = {
             "enabled": bool(_pick("enabled", current["enabled"])),
             "advancedScheduling": bool(
@@ -1439,8 +2469,10 @@ class AutoRewarderAPI:
                 0, min(99, int(_pick("queries_mobile", current["queries_mobile"])))
             ),
             "run_time": _normalize_run_time(_pick("run_time", current.get("run_time"))),
-            # Reset the daily-dedup marker so the edited schedule can still fire today.
-            "last_triggered_date": None,
+            # Reset the daily-dedup marker only when a schedule field really changed.
+            "last_triggered_date": (
+                None if changed else current.get("last_triggered_date")
+            ),
         }
         meta.set_schedule(new)
 
@@ -1463,7 +2495,9 @@ class AutoRewarderAPI:
         try:
             self._sync_account_autostart(account_id)
         except Exception as e:
-            self.log(f"[WARNING] Failed to sync autostart for '{label}': {e}")
+            self.log(
+                f"[WARNING] Failed to sync autostart for '{label}': {short_error(e)}"
+            )
 
         return True
 
@@ -1474,10 +2508,16 @@ class AutoRewarderAPI:
         account's meta.json, so we just drop the global one. Anything
         valuable was already migrated during a previous upgrade cycle.
         """
-        settings = self.global_settings.settings_for_update()
-        if "schedule" in settings:
-            settings.pop("schedule", None)
-            self.global_settings.save_settings(settings)
+        try:
+            settings = self.global_settings.settings_for_update()
+            if "schedule" in settings:
+                settings.pop("schedule", None)
+                self.global_settings.save_settings(settings)
+        except OSError as e:
+            # Only a clean-up; the next start tries again.
+            self._safe_log(
+                f"[WARNING] Could not clean up the old schedule setting: {short_error(e)}"
+            )
 
     def _detect_legacy_autostart(self):
         """
@@ -1581,7 +2621,7 @@ class AutoRewarderAPI:
             try:
                 self._cleanup_legacy_autostart()
             except Exception as e:
-                self._safe_log(f"[WARNING] Legacy cleanup failed: {e}")
+                self._safe_log(f"[WARNING] Legacy cleanup failed: {short_error(e)}")
 
         if needs_resync:
             self._safe_log(
@@ -1591,7 +2631,7 @@ class AutoRewarderAPI:
             try:
                 self._sync_all_autostart()
             except Exception as e:
-                self._safe_log(f"[WARNING] Autostart refresh failed: {e}")
+                self._safe_log(f"[WARNING] Autostart refresh failed: {short_error(e)}")
 
         # Mark current schema applied so we don't re-run unnecessarily.
         try:
@@ -1725,7 +2765,7 @@ class AutoRewarderAPI:
                 # schtasks not on PATH — nothing we can do.
                 pass
             except Exception as e:
-                self.log(f"[WARNING] Legacy schtasks cleanup error: {e}")
+                self.log(f"[WARNING] Legacy schtasks cleanup error: {short_error(e)}")
         elif system == "Linux":
             old_desktop = self._legacy_linux_autostart_path()
             if os.path.exists(old_desktop):
@@ -1733,7 +2773,7 @@ class AutoRewarderAPI:
                     os.remove(old_desktop)
                     self.log("Removed legacy .desktop autostart entry")
                 except OSError as e:
-                    self.log(f"[WARNING] Could not remove .desktop: {e}")
+                    self.log(f"[WARNING] Could not remove .desktop: {short_error(e)}")
             # Single-task systemd timer from the v3.3 design.
             base = self._systemd_user_dir()
             old_service = os.path.join(base, f"{_SYSTEMD_UNIT_NAME}.service")
@@ -1759,7 +2799,9 @@ class AutoRewarderAPI:
                             os.remove(path)
                             removed = True
                         except OSError as e:
-                            self.log(f"[WARNING] Could not remove {path}: {e}")
+                            self.log(
+                                f"[WARNING] Could not remove {path}: {short_error(e)}"
+                            )
                 if removed:
                     self.log("Removed legacy single-task systemd timer")
                 try:
@@ -1915,7 +2957,7 @@ class AutoRewarderAPI:
             self.log("[ERROR] schtasks not found — Task Scheduler unavailable.")
             return False
         except Exception as e:
-            self.log(f"[ERROR] Failed to register Windows task: {e}")
+            self.log(f"[ERROR] Failed to register Windows task: {short_error(e)}")
             return False
         finally:
             try:
@@ -1995,7 +3037,7 @@ class AutoRewarderAPI:
             self.log("[ERROR] systemctl not found — systemd unavailable.")
             return False
         except Exception as e:
-            self.log(f"[ERROR] Failed to register systemd timer: {e}")
+            self.log(f"[ERROR] Failed to register systemd timer: {short_error(e)}")
             return False
 
     def _remove_systemd_unit(self, account_id):
@@ -2077,7 +3119,9 @@ class AutoRewarderAPI:
             try:
                 self._sync_account_autostart(acc["id"])
             except Exception as e:
-                self.log(f"[WARNING] Sync failed for {acc.get('label')}: {e}")
+                self.log(
+                    f"[WARNING] Sync failed for {acc.get('label')}: {short_error(e)}"
+                )
 
     def _set_autostart_registry(self, enable):
         """
@@ -2162,8 +3206,24 @@ class AutoRewarderAPI:
     # ------------------------------------------------------------------
 
     def list_accounts(self):
-        """Return accounts for UI display."""
-        return self.account_manager.list()
+        """Return accounts for UI display, including completed_today and unreadable."""
+        self._load_pending_settings()
+        accounts = self.account_manager.list()
+        out = []
+        for acc in accounts:
+            entry = dict(acc)
+            aid = entry.get("id")
+            unreadable = bool(entry.get("unreadable"))
+            completed_today = False
+            if aid and not unreadable:
+                try:
+                    completed_today = bool(self._is_account_completed_today(aid))
+                except Exception:
+                    unreadable = True
+            entry["unreadable"] = unreadable
+            entry["completed_today"] = completed_today
+            out.append(entry)
+        return out
 
     def get_current_account(self):
         """Return the currently selected account, or None."""
@@ -2184,12 +3244,20 @@ class AutoRewarderAPI:
         if self._run_lock.locked():
             self.log("[WARNING] Cannot add an account while the bot is running.")
             return {"ok": False, "error": "bot_running"}
+        # The rollback below needs the account that is selected now.
+        if not self._settings_ready():
+            return {"ok": False, "error": "settings_unreadable"}
 
         previous_id = self.account_manager.current_id()
         new_account = self.account_manager.create(label)
         new_id = new_account["id"]
 
-        self.account_manager.select(new_id)
+        try:
+            self.account_manager.select(new_id)
+        except OSError as e:
+            self.log(f"[ERROR] Could not select the new account: {short_error(e)}")
+            self.account_manager.delete(new_id)
+            return {"ok": False, "error": "settings_unreadable"}
         self._rebuild_account_context()
         self._broadcast_account_ui()
 
@@ -2224,14 +3292,30 @@ class AutoRewarderAPI:
 
         self.account_manager.select(account_id)
         self._rebuild_account_context()
-        current = self.account_manager.get_current()
+        try:
+            current = self.account_manager.get_current()
+        except OSError as e:
+            current = None
+            self.log(
+                f"[WARNING] Switched account, but metadata is unreadable: {short_error(e)}"
+            )
         if current:
             self.log(f"Switched to account '{current['label']}'.")
         self._broadcast_account_ui()
 
         # Refresh the new account's real balance in the background so the card
         # shows an up-to-date total, not just the last stored one.
-        if self.account_meta is not None and self.account_meta.is_first_setup_done():
+        try:
+            setup_done = (
+                self.account_meta is not None
+                and self.account_meta.is_first_setup_done()
+            )
+        except OSError as e:
+            setup_done = False
+            self.log(
+                f"[WARNING] Could not check setup status after switching: {short_error(e)}"
+            )
+        if setup_done:
             threading.Thread(
                 target=self._refresh_balance_async,
                 args=(account_id,),
@@ -2255,7 +3339,9 @@ class AutoRewarderAPI:
             try:
                 result = self.refresh_balance()
             except Exception as e:
-                self.log(f"[WARNING] Background balance refresh failed: {e}")
+                self.log(
+                    f"[WARNING] Background balance refresh failed: {short_error(e)}"
+                )
                 return
             if not isinstance(result, dict) or result.get("error") != "busy":
                 return  # succeeded, or a non-retryable outcome
@@ -2277,7 +3363,7 @@ class AutoRewarderAPI:
         try:
             self.account_manager.rename(account_id, new_label)
         except ValueError as e:
-            self.log(f"[ERROR] {e}")
+            self.log(f"[ERROR] {short_error(e)}")
             return False
         self._broadcast_account_ui()
         return True
@@ -2304,12 +3390,12 @@ class AutoRewarderAPI:
         try:
             self._remove_account_autostart(account_id)
         except Exception as e:
-            self.log(f"[WARNING] Failed to remove scheduled task: {e}")
+            self.log(f"[WARNING] Failed to remove scheduled task: {short_error(e)}")
 
         try:
             self.account_manager.delete(account_id)
         except ValueError as e:
-            self.log(f"[ERROR] {e}")
+            self.log(f"[ERROR] {short_error(e)}")
             return False
 
         self._rebuild_account_context()
@@ -2331,6 +3417,8 @@ class AutoRewarderAPI:
             self.log("[WARNING] Cannot re-run setup while the bot is running.")
             return False
         if not self.account_manager.exists(account_id):
+            return False
+        if not self._settings_ready():
             return False
 
         previous_id = self.account_manager.current_id()
@@ -2381,19 +3469,23 @@ class AutoRewarderAPI:
                 self.log("Edge: browser sign-in temporarily disabled for this setup.")
 
         setup_succeeded = False
-        setup_driver = None
 
         try:
-            setup_driver = self.driver_manager.setup_driver(
+            setup_driver = self._setup_driver = self.driver_manager.setup_driver(
                 headless=False, disable_identity=True
             )
         except Exception as e:
-            self.log(f"[ERROR] Could not start the browser: {e}")
+            self.log(f"[ERROR] Could not start the browser: {short_error(e)}")
             if policy_applied:
                 edge_policy.restore_value(previous_policy)
             return False
 
+        def check_closing():
+            if self._closing:
+                raise RuntimeError("AutoRewarder was closed during First Setup.")
+
         try:
+            check_closing()
             # Windows WAM can silently push an MSA identity even on a fresh
             # profile. Before showing anything to the user, wipe every bit of
             # state that could carry an identity forward (cookies, cache,
@@ -2407,6 +3499,7 @@ class AutoRewarderAPI:
             except Exception:
                 pass
 
+            check_closing()
             # Explicit logout at the Microsoft endpoint, then re-clear cookies
             # in case the logout page dropped new ones.
             try:
@@ -2421,6 +3514,7 @@ class AutoRewarderAPI:
             except Exception:
                 pass
 
+            check_closing()
             # Force the Microsoft sign-in form with prompt=login. This is an
             # OAuth2 parameter that forces re-authentication no matter what
             # cached/WAM session exists. The wreply sends the user back to
@@ -2441,6 +3535,7 @@ class AutoRewarderAPI:
                     "prompt=login"
                 )
             except Exception:
+                check_closing()
                 # Fallback if the forced-prompt URL fails.
                 setup_driver.get("https://login.live.com/")
 
@@ -2453,26 +3548,35 @@ class AutoRewarderAPI:
             )
 
             while len(setup_driver.window_handles) > 0:
+                check_closing()
                 time.sleep(1)
 
             setup_succeeded = True
 
         except Exception as e:
-            error_msg = str(e).lower()
-            if (
-                "target window already closed" in error_msg
-                or "disconnected" in error_msg
-                or "not reachable" in error_msg
-            ):
-                setup_succeeded = True
-            else:
-                self.log(f"[ERROR] Error during setup: {e}")
+            if self._closing:
+                # Closed by us, not by the user after signing in.
+                self.log("First Setup cancelled because AutoRewarder was closed.")
+            elif is_network_error(e):
+                self.log(
+                    "[ERROR] First Setup failed: the sign-in page could not be "
+                    f"opened. Check your internet connection. ({short_error(e)})"
+                )
                 if self.history is not None:
                     self.history.add_to_history(
-                        "First Setup Failed", "[ERROR] " + str(e)[:50]
+                        "First Setup Failed", "[ERROR] No internet connection"
+                    )
+            elif is_browser_closed(e):
+                setup_succeeded = True
+            else:
+                self.log(f"[ERROR] Error during setup: {short_error(e)}")
+                if self.history is not None:
+                    self.history.add_to_history(
+                        "First Setup Failed", "[ERROR] " + short_error(e, max_len=50)
                     )
 
         finally:
+            self._setup_driver = None
             try:
                 setup_driver.quit()
             except Exception:
@@ -2559,10 +3663,10 @@ class AutoRewarderAPI:
                     "content": "".join(lines[-1000:]),
                 }
         except Exception as e:
-            print(f"[ERROR] Error reading background logs: {e}")
+            print(f"[ERROR] Error reading background logs: {short_error(e)}")
             return {
                 "ok": False,
-                "error": f"[ERROR] Error reading background logs: {e}",
+                "error": f"[ERROR] Error reading background logs: {short_error(e)}",
             }
 
     # ------------------------------------------------------------------
@@ -2681,13 +3785,19 @@ class AutoRewarderAPI:
             except TimeoutException:
                 pass  # scrape whatever managed to render
             except Exception as e:
-                self._last_balance_debug = {"error": str(e)[:120], "url": url}
+                self._last_balance_debug = {
+                    "error": short_error(e, max_len=120),
+                    "url": url,
+                }
                 continue
 
             # Give the SPA a beat to mount before the first read.
             time.sleep(2.5)
 
             for _ in range(attempts):
+                # The app is closing and waits for this browser to end.
+                if self._closing:
+                    return None
                 info = scrape_points_balance_debug(driver)
                 self._last_balance_debug = info
                 value = info.get("value")
@@ -2788,19 +3898,13 @@ class AutoRewarderAPI:
 
         self.log("Refreshing points balance…")
         self._set_stats_loading(True)
-        driver = None
         try:
-            driver = driver_manager.setup_driver(headless=True)
-            balance = self._fetch_balance_with_driver(driver)
+            with self._background_browser(driver_manager) as driver:
+                balance = self._fetch_balance_with_driver(driver)
         except Exception as e:
-            self.log(f"[WARNING] Balance refresh failed: {e}")
+            self.log(f"[WARNING] Balance refresh failed: {short_error(e)}")
             return {"ok": False, "error": "driver"}
         finally:
-            if driver is not None:
-                try:
-                    driver.quit()
-                except Exception:
-                    pass
             self._set_stats_loading(False)
             self._balance_lock.release()
 
@@ -2836,21 +3940,13 @@ class AutoRewarderAPI:
             message (str): The message to log.
         """
         if self._webview_window:
-            try:
-                safe_message = json.dumps(message)
-                self._webview_window.evaluate_js(f"update_log({safe_message})")
-            except Exception as e:
-                print(f"Log error: {e}")
+            self._call_ui("update_log", str(message))
         else:
             print(message)
 
     def _broadcast_account_ui(self):
         """Ask the GUI to refresh the account dropdown and setup state."""
-        if self._webview_window:
-            try:
-                self._webview_window.evaluate_js("refresh_account_ui()")
-            except Exception:
-                pass
+        self._call_ui("refresh_account_ui")
 
     # ------------------------------------------------------------------
     # Main run
@@ -2894,7 +3990,9 @@ class AutoRewarderAPI:
             "quests": 0,
         }
         self._last_scraped_balance = None
+        self._balance_scraped_this_run = False
         self._visual_search_attempted = False
+        self._visual_search_settled = False
 
     def _run_advanced_schedule(
         self,
@@ -2967,6 +4065,8 @@ class AutoRewarderAPI:
         pc_left = pc
         mobile_left = mobile
         ran_daily_set = False
+        empty_batches = 0
+        last_error = None
 
         for i in range(num_batches):
             if self._stop_event.is_set():
@@ -2987,52 +4087,83 @@ class AutoRewarderAPI:
                 f"Batch {i+1}/{num_batches}: PC={batch_pc}, Mobile={batch_mobile} "
                 f"(PC left {pc_left}, Mobile left {mobile_left})"
             )
+            batch_done = 0
 
             if batch_pc > 0 and not self._stop_event.is_set():
-                phase = self._run_phase(
-                    mobile=False,
-                    count=batch_pc,
-                    do_daily_set=bool(include_daily_tasks and not ran_daily_set),
-                    search_delay_range=search_delay_range,
-                )
-                outcome["pc_completed"] += phase["completed"]
-                # One attempt per schedule, even when Daily Tasks are disabled and
-                # only the visual search ran.
+                try:
+                    phase = self._run_phase(
+                        mobile=False,
+                        count=batch_pc,
+                        do_daily_set=bool(include_daily_tasks and not ran_daily_set),
+                        search_delay_range=search_delay_range,
+                    )
+                except Exception as e:
+                    self.log(f"[WARNING] PC batch failed: {short_error(e)}")
+                    phase = {
+                        "expected": batch_pc,
+                        "completed": 0,
+                        "daily_success": None,
+                        "error": "phase_failed",
+                    }
+                done_now = int(phase["completed"] or 0)
+                outcome["pc_completed"] += done_now
+                batch_done += done_now
                 ran_daily_set = True
                 if phase["daily_success"] is not None:
                     outcome["daily_success"] = phase["daily_success"]
-                daily_task_only_failure = (
-                    phase["error"] in _DAILY_TASK_FAILURE_ERRORS
-                    and phase["completed"] == batch_pc
-                )
-                if daily_task_only_failure:
+                if phase["error"]:
+                    last_error = phase["error"]
                     outcome["error"] = phase["error"]
-                elif phase["error"] or phase["completed"] != batch_pc:
-                    outcome["error"] = phase["error"] or "pc_search_incomplete"
-                    outcome["stopped"] = self._stop_event.is_set()
-                    return outcome
+                elif done_now != batch_pc:
+                    last_error = "pc_search_incomplete"
+                    outcome["error"] = last_error
 
             if batch_mobile > 0 and not self._stop_event.is_set():
-                phase = self._run_phase(
-                    mobile=True,
-                    count=batch_mobile,
-                    do_daily_set=False,
-                    search_delay_range=search_delay_range,
-                )
-                outcome["mobile_completed"] += phase["completed"]
-                if phase["error"] or phase["completed"] != batch_mobile:
-                    outcome["error"] = phase["error"] or "mobile_search_incomplete"
-                    outcome["stopped"] = self._stop_event.is_set()
+                try:
+                    phase = self._run_phase(
+                        mobile=True,
+                        count=batch_mobile,
+                        do_daily_set=False,
+                        search_delay_range=search_delay_range,
+                    )
+                except Exception as e:
+                    self.log(f"[WARNING] Mobile batch failed: {short_error(e)}")
+                    phase = {
+                        "expected": batch_mobile,
+                        "completed": 0,
+                        "daily_success": None,
+                        "error": "phase_failed",
+                    }
+                done_now = int(phase["completed"] or 0)
+                outcome["mobile_completed"] += done_now
+                batch_done += done_now
+                if phase["error"]:
+                    last_error = phase["error"]
+                    outcome["error"] = phase["error"]
+                elif done_now != batch_mobile:
+                    last_error = "mobile_search_incomplete"
+                    outcome["error"] = last_error
+
+            if self._stop_event.is_set():
+                outcome["stopped"] = True
+                return outcome
+
+            if batch_done == 0:
+                empty_batches += 1
+                if empty_batches >= 2:
+                    outcome["error"] = last_error or "schedule_incomplete"
+                    self.log(
+                        "[WARNING] Advanced schedule stopping after 2 empty batches in a row."
+                    )
                     return outcome
+            else:
+                empty_batches = 0
 
             pc_left -= batch_pc
             mobile_left -= batch_mobile
 
             if pc_left <= 0 and mobile_left <= 0:
                 break
-            if self._stop_event.is_set():
-                outcome["stopped"] = True
-                return outcome
 
             sleep_time = max(5.0, interval * random.uniform(0.75, 1.25))
             self.log(f"Sleeping {sleep_time:.1f}s until next batch")
@@ -3043,8 +4174,12 @@ class AutoRewarderAPI:
         if self._stop_event.is_set():
             outcome["stopped"] = True
             return outcome
-        if pc_left > 0 or mobile_left > 0:
-            outcome["error"] = "schedule_incomplete"
+        if outcome["pc_completed"] < pc or outcome["mobile_completed"] < mobile:
+            outcome["error"] = last_error or (
+                "pc_search_incomplete"
+                if outcome["pc_completed"] < pc
+                else "mobile_search_incomplete"
+            )
             return outcome
         if include_daily_tasks and pc > 0 and outcome["daily_success"] is False:
             outcome["error"] = outcome["error"] or "daily_tasks_failed"
@@ -3061,16 +4196,13 @@ class AutoRewarderAPI:
         run_context="manual",
         mobile_first=False,
         phase_gap_range=None,
+        allow_advanced=True,
+        record_stats=True,
     ):
         """
         Run the selected account once and return a structured outcome.
 
-        Args:
-            mobile_first (bool): run the Mobile phase before the PC phase.
-                The Daily tasks stay with the PC phase either way.
-            phase_gap_range (tuple | None): (min, max) seconds to pause
-                between the two phases; None keeps them back to back.
-                Neither applies under Advanced Scheduling, which paces itself.
+        A phase shortfall never cancels the next phase; only Stop returns early.
         """
         try:
             pc = max(0, int(pc_count or 0))
@@ -3084,19 +4216,27 @@ class AutoRewarderAPI:
             return outcome
 
         self._reset_session_state()
-        schedule = self._get_account_schedule(self.account_manager.current_id())
+        active_id = (
+            getattr(self, "_active_account_id", None)
+            or self.account_manager.current_id()
+        )
+        schedule = self._get_account_schedule(active_id)
         use_advanced = bool(
-            schedule.get("enabled") and schedule.get("advancedScheduling")
+            allow_advanced
+            and schedule.get("enabled")
+            and schedule.get("advancedScheduling")
         )
 
-        if schedule.get("advancedScheduling") and not schedule.get("enabled"):
+        if (
+            allow_advanced
+            and schedule.get("advancedScheduling")
+            and not schedule.get("enabled")
+        ):
             self.log(
                 "[WARNING] Advanced scheduling is enabled, but Schedule is off. "
                 "Running normal pace."
             )
 
-        # Manual runs at normal pace use the configured search delay; every
-        # other combination (scheduled runs, advanced pacing) uses the default.
         if run_context == "manual" and not use_advanced:
             search_delay_range = self.global_settings.get_manual_search_delay()
             self.log(
@@ -3124,6 +4264,8 @@ class AutoRewarderAPI:
                 if mobile_first:
                     phases.reverse()
                 phases = [(is_mobile, count) for is_mobile, count in phases if count]
+                search_error = None
+                daily_error = None
 
                 for index, (is_mobile, count) in enumerate(phases):
                     if self._stop_event.is_set():
@@ -3147,43 +4289,53 @@ class AutoRewarderAPI:
                         search_delay_range=search_delay_range,
                     )
                     if is_mobile:
-                        outcome["mobile_completed"] = phase["completed"]
-                        if phase["error"] or phase["completed"] != count:
-                            outcome["error"] = (
-                                phase["error"] or "mobile_search_incomplete"
-                            )
-                            outcome["stopped"] = self._stop_event.is_set()
+                        outcome["mobile_completed"] = int(phase["completed"] or 0)
+                        if phase["error"] or outcome["mobile_completed"] != count:
+                            if not search_error:
+                                search_error = (
+                                    phase["error"] or "mobile_search_incomplete"
+                                )
+                        if self._stop_event.is_set():
+                            outcome["error"] = search_error or daily_error
+                            outcome["stopped"] = True
                             return outcome
                         continue
 
-                    outcome["pc_completed"] = phase["completed"]
+                    outcome["pc_completed"] = int(phase["completed"] or 0)
                     outcome["daily_success"] = phase["daily_success"]
                     daily_task_only_failure = (
                         phase["error"] in _DAILY_TASK_FAILURE_ERRORS
-                        and phase["completed"] == count
+                        and outcome["pc_completed"] == count
                     )
                     if daily_task_only_failure:
-                        outcome["error"] = phase["error"]
-                    elif phase["error"] or phase["completed"] != count:
-                        outcome["error"] = phase["error"] or "pc_search_incomplete"
-                        outcome["stopped"] = self._stop_event.is_set()
+                        daily_error = phase["error"]
+                    elif phase["error"] or outcome["pc_completed"] != count:
+                        if not search_error:
+                            search_error = phase["error"] or "pc_search_incomplete"
+                    if self._stop_event.is_set():
+                        outcome["error"] = search_error or daily_error
+                        outcome["stopped"] = True
                         return outcome
 
                 if self._stop_event.is_set():
                     outcome["stopped"] = True
                     return outcome
+                if search_error:
+                    outcome["error"] = search_error
+                    return outcome
                 if include_daily_tasks and pc > 0 and outcome["daily_success"] is False:
-                    outcome["error"] = outcome["error"] or "daily_tasks_failed"
+                    outcome["error"] = daily_error or "daily_tasks_failed"
                     return outcome
                 outcome["completed"] = True
                 return outcome
         except Exception as e:
-            self.log(f"[ERROR] Account run failed: {e}")
-            outcome["error"] = str(e)[:120]
+            self.log(f"[ERROR] Account run failed: {short_error(e)}")
+            outcome["error"] = short_error(e, max_len=120)
             outcome["stopped"] = self._stop_event.is_set()
             return outcome
         finally:
-            self._record_session_stats(outcome=outcome)
+            if record_stats:
+                self._record_session_stats(outcome=outcome)
 
     def _watch_scheduled_stop_request(self, lease):
         """Return an event that stops the watcher for an external batch request."""
@@ -3236,16 +4388,33 @@ class AutoRewarderAPI:
             )
             run_context = "scheduled"
 
-        if self.account_manager.current_id() is None:
+        if (
+            self.run_origin == RUN_ORIGIN_INTERACTIVE
+            and not self._page_choices_current()
+        ):
+            self._call_ui("enable_start_button")
+            return {**self._new_run_outcome(), "error": "settings_unreadable"}
+
+        settings_loaded = self._load_pending_settings()
+        active_id = (
+            getattr(self, "_active_account_id", None)
+            or self.account_manager.current_id()
+        )
+        if not settings_loaded and (active_id is None or self.account_meta is None):
+            self.log(
+                "[ERROR] settings.json is locked by another program, so the selected "
+                "account is unknown. Try again in a moment."
+            )
+            self._call_ui("enable_start_button")
+            return {**self._new_run_outcome(), "error": "settings_unreadable"}
+        if active_id is None:
             self.log("[ERROR] No account selected. Add one via the dropdown.")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._call_ui("enable_start_button")
             return {**self._new_run_outcome(), "error": "no_account"}
 
         if self.account_meta is None or not self.account_meta.is_first_setup_done():
             self.log("[ERROR] First Setup has not been completed for this account.")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._call_ui("enable_start_button")
             return {**self._new_run_outcome(), "error": "setup_required"}
 
         daily_only = bool(daily_only)
@@ -3258,8 +4427,7 @@ class AutoRewarderAPI:
 
         if not daily_only and pc_count == 0 and mobile_count == 0:
             self.log("[WARNING] Nothing to do (PC and Mobile counts are both 0).")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._call_ui("enable_start_button")
             return {**self._new_run_outcome(), "error": "no_queries"}
 
         if not self._run_lock.acquire(blocking=False):
@@ -3270,30 +4438,33 @@ class AutoRewarderAPI:
         if lease is None:
             self.log("[WARNING] Another AutoRewarder run is already active.")
             self._run_lock.release()
-            if self._webview_window:
-                try:
-                    self._webview_window.evaluate_js("enable_start_button()")
-                except Exception:
-                    pass
+            self._call_ui("enable_start_button")
             return {**self._new_run_outcome(), "error": "busy"}
 
         # Reset stop flag before each run so a previous Stop doesn't carry over.
-        self._stop_event.clear()
+        self._reset_stop()
+        keep_awake(True)
+        self._run_started_date = date.today().isoformat()
+        account_id = active_id
         outcome = self._new_run_outcome()
         stop_watcher_done = self._watch_scheduled_stop_request(lease)
+        if not daily_only:
+            self._active_progress = {
+                "account_id": account_id,
+                "done": 0,
+                "total": max(0, pc_count + mobile_count),
+            }
+            self._notify_account_run_state(account_id, "running", 0.0)
+        else:
+            self._active_progress = None
+            self._notify_account_run_state(account_id, "running", None)
 
         try:
             if daily_only:
                 self.log("Starting AutoRewarder (Daily tasks only)...")
             else:
                 self.log("Starting AutoRewarder (Edge Edition)...")
-            if self._webview_window:
-                try:
-                    self._webview_window.evaluate_js(
-                        "update_status_indicator && update_status_indicator('executing')"
-                    )
-                except Exception:
-                    pass
+            self._call_ui("update_status_indicator", "executing")
 
             if daily_only:
                 self._reset_session_state()
@@ -3310,11 +4481,18 @@ class AutoRewarderAPI:
             if outcome["stopped"]:
                 self.log("Stopped.")
             elif outcome["completed"]:
-                self.log("Done!")
+                outcome["searches_completed"] = True
                 if not daily_only:
-                    self._mark_account_completed_today(
-                        self.account_manager.current_id()
-                    )
+                    try:
+                        self._mark_account_completed_today(account_id)
+                    except OSError as e:
+                        outcome["completed"] = False
+                        outcome["error"] = "marker_not_saved"
+                        self.log(
+                            f"[ERROR] Could not save completion marker: {short_error(e)}"
+                        )
+                if outcome["completed"]:
+                    self.log("Done!")
                 # Register completed runs for the GitHub star prompt
                 completed_activity = (
                     self._session_counts.get("pc", 0) > 0
@@ -3329,45 +4507,72 @@ class AutoRewarderAPI:
                         before = self.global_settings.get_star_prompt_state()
 
                         if before["star_prompt_status"] != "pending":
-                            after = self.global_settings.register_successful_run()
-
-                            if after["star_prompt_status"] == "pending":
-                                self._notify_star_prompt()
+                            self.global_settings.register_successful_run()
                     except OSError as e:
                         self.log(
-                            f"[WARNING] Failed to update GitHub star prompt state: {e}"
+                            f"[WARNING] Failed to update GitHub star prompt state: {short_error(e)}"
                         )
-
+            elif (
+                not daily_only
+                and outcome.get("error") in _DAILY_TASK_FAILURE_ERRORS
+                and outcome.get("pc_completed") == pc_count
+                and outcome.get("mobile_completed") == mobile_count
+            ):
+                # D3: all searches finished; mark the day and warn instead of error.
+                outcome["searches_completed"] = True
+                try:
+                    self._mark_account_completed_today(account_id)
+                except OSError as e:
+                    outcome["error"] = "marker_not_saved"
+                    self.log(
+                        f"[ERROR] Searches completed, but could not save completion marker: {short_error(e)}"
+                    )
+                else:
+                    self.log(
+                        "[WARNING] Searches completed for today, but Daily tasks need attention "
+                        f"({outcome['error']})."
+                    )
             else:
+                outcome["searches_completed"] = False
                 self.log(
                     f"[ERROR] Run incomplete: {outcome['error'] or 'unknown error'}"
                 )
             return outcome
         finally:
             stop_watcher_done.set()
-            try:
-                if self._webview_window:
-                    self._webview_window.evaluate_js("enable_start_button()")
-            except Exception:
-                pass
+            self._active_progress = None
+            # Runtime 'done' is used only for completion animation; the page derives
+            # lasting "Done today" strictly from backend completed_today (FR16).
+            final_state = "done" if outcome.get("completed") else "failed"
+            if outcome.get("stopped"):
+                final_state = "ready"
+            self._notify_account_run_state(
+                account_id,
+                final_state,
+                None if daily_only else (1.0 if outcome.get("completed") else None),
+            )
+            self._run_started_date = None
+            self._active_account_id = None
+            self._call_ui("enable_start_button")
             lease.release()
+            keep_awake(False)
             self._run_lock.release()
 
     def _try_scrape_balance(self):
         """
         Best-effort read of the real points balance from the page the active
-        driver is currently on. Only updates `_last_scraped_balance` on a
-        successful read, so a later SERP miss never clobbers a good value
-        scraped earlier from the rewards dashboard.
+        driver is currently on. Returns None when no driver is active.
         """
         if self._driver is None:
-            return {**self._new_run_outcome(), "error": "daily_tasks_unavailable"}
+            return None
         try:
             value = scrape_points_balance(self._driver, self.log)
         except Exception:
             value = None
         if value is not None:
             self._last_scraped_balance = value
+            self._balance_scraped_this_run = True
+        return value
 
     def _record_session_stats(self, outcome=None):
         """
@@ -3377,71 +4582,52 @@ class AutoRewarderAPI:
         if self.stats is None:
             return
         try:
-            self.stats.record_session(
-                pc_searches=self._session_counts.get("pc", 0),
-                mobile_searches=self._session_counts.get("mobile", 0),
-                daily_cards=self._session_counts.get("cards", 0),
-                earn_cards=self._session_counts.get("earn", 0),
-                quest_tasks=self._session_counts.get("quests", 0),
-                balance=self._last_scraped_balance,
-                outcome=outcome,
-            )
+            merge_key = getattr(self, "_current_batch_merge_key", None)
+            kwargs = {
+                "pc_searches": self._session_counts.get("pc", 0),
+                "mobile_searches": self._session_counts.get("mobile", 0),
+                "daily_cards": self._session_counts.get("cards", 0),
+                "earn_cards": self._session_counts.get("earn", 0),
+                "quest_tasks": self._session_counts.get("quests", 0),
+                "balance": self._last_scraped_balance,
+                "outcome": outcome,
+            }
+            if merge_key:
+                kwargs["merge_key"] = merge_key
+            self.stats.record_session(**kwargs)
         except Exception as e:
-            self.log(f"[WARNING] Failed to record stats: {e}")
+            self.log(f"[WARNING] Failed to record stats: {short_error(e)}")
             return
 
         self._notify_stats_refresh()
 
     def _notify_stats_refresh(self):
         """Ask the GUI (if attached) to refresh the compact stats card."""
-        if self._webview_window:
-            try:
-                self._webview_window.evaluate_js(
-                    "typeof refresh_stats_ui === 'function' && refresh_stats_ui()"
-                )
-            except Exception:
-                pass
+        self._call_ui("refresh_stats_ui")
 
     def _set_stats_loading(self, flag):
         """Toggle the compact stats card's loading animation in the GUI."""
-        if self._webview_window:
-            try:
-                state = "true" if flag else "false"
-                self._webview_window.evaluate_js(
-                    f"typeof set_stats_loading === 'function' && "
-                    f"set_stats_loading({state})"
-                )
-            except Exception:
-                pass
+        self._call_ui("set_stats_loading", bool(flag))
 
-    def _notify_star_prompt(self):
-        """Ask the GUI (if attached) to show the GitHub star prompt."""
-        if self._webview_window:
-            try:
-                self._webview_window.evaluate_js(
-                    "typeof show_star_prompt === 'function' && show_star_prompt()"
-                )
-            except Exception as e:
-                self.log(f"[WARNING] Failed to show star prompt: {e}")
-
-    def _run_daily_only(self):
+    def _run_daily_only(self, run_daily=None, run_visual=None):
         """
-        Open a PC driver, run only the Daily Set + More Activities, scrape
-        the points balance, then quit. No Bing searches are performed.
-
-        Unlike the normal flow, this path is user-initiated (explicit toggle)
-        so it ignores `should_perform_daily_set()` — if the saved status says
-        "done today" but the user clicked Start anyway, they want it to run.
-        The card-level detection inside perform_daily_set will skip cards
-        that are genuinely complete, so re-running on a real already-done day
-        just confirms state without wasting clicks.
+        Open a PC driver, run only the Daily Set + More Activities and/or
+        Visual Search, scrape the points balance, then quit.
         """
         if self.daily_set is None:
             self.log("[ERROR] Daily tasks unavailable for this account.")
             return {**self._new_run_outcome(), "error": "daily_tasks_unavailable"}
 
-        daily_tasks_enabled = self.global_settings.get_enable_daily_tasks()
-        visual_search_enabled = self.global_settings.get_enable_visual_search()
+        daily_tasks_enabled = (
+            self.global_settings.get_enable_daily_tasks()
+            if run_daily is None
+            else bool(run_daily)
+        )
+        visual_search_enabled = (
+            self.global_settings.get_enable_visual_search()
+            if run_visual is None
+            else bool(run_visual)
+        )
 
         if not daily_tasks_enabled and not visual_search_enabled:
             self.log(
@@ -3475,22 +4661,35 @@ class AutoRewarderAPI:
                     "error": None if success else "daily_tasks_failed",
                     "daily_success": success,
                 }
-                self._ensure_driver_alive()
+                driver_alive = True
+                try:
+                    self._ensure_driver_alive()
+                except Exception as e:
+                    driver_alive = False
+                    self.log(
+                        f"[WARNING] Could not restart browser after Daily tasks: {short_error(e)}"
+                    )
+                    if not outcome.get("error"):
+                        outcome["error"] = "browser_restart_failed"
             else:
                 self.log("Daily Tasks disabled in Settings. Skipping.")
                 self._try_scrape_balance()
                 outcome = {**self._new_run_outcome(), "completed": True}
+                driver_alive = True
 
             # Run visual search even if the Daily Set failed.
-            if not self._stop_event.is_set():
-                self._run_visual_search_if_needed()
+            if visual_search_enabled and driver_alive and not self._stop_event.is_set():
+                vis_ok = self._run_visual_search_if_needed()
+                if not daily_tasks_enabled and vis_ok is False:
+                    outcome["completed"] = False
+                    outcome["error"] = "visual_search_failed"
             return outcome
 
         finally:
             try:
                 self._driver.quit()
             except Exception as e:
-                self.log(f"[WARNING] Error closing driver: {e}")
+                self.log(f"[WARNING] Error closing driver: {short_error(e)}")
             self._driver = None
             time.sleep(0.5)
 
@@ -3531,7 +4730,8 @@ class AutoRewarderAPI:
                     self.global_settings.get_settings(), self.log
                 )
                 key = (
-                    self.account_manager.current_id(),
+                    getattr(self, "_active_account_id", None)
+                    or self.account_manager.current_id(),
                     cfg["llm_provider"],
                     cfg["llm_model"],
                     cfg["llm_base_url"],
@@ -3544,13 +4744,13 @@ class AutoRewarderAPI:
                     recent = []
                     if self.history is not None:
                         try:
-                            recent = [
-                                str(r.get("query") or "")
-                                for r in self.history.get_history()[-50:]
-                            ]
+                            recent = filter_history_for_avoid(
+                                self.history.get_history()[-50:]
+                            )
                         except (OSError, ValueError) as e:
-                            self.log(f"[WARNING] Could not read history: {e}")
-                        recent = [q for q in recent if q]
+                            self.log(
+                                f"[WARNING] Could not read history: {short_error(e)}"
+                            )
                     want = max(count, 20)
                     self.log(
                         f"Generating {want} queries via LLM "
@@ -3671,12 +4871,20 @@ class AutoRewarderAPI:
         gets the profile fewest other accounts use, saved so it keeps
         searching the same interests from then on.
         """
-        account_id = account_id or self.account_manager.current_id()
+        account_id = (
+            account_id
+            or getattr(self, "_active_account_id", None)
+            or self.account_manager.current_id()
+        )
         if not account_id:
             return None
         profiles = self._search_profiles()
         meta = AccountMetaManager(account_id)
-        chosen = meta.get_search_profile()
+        try:
+            chosen = meta.get_search_profile()
+        except OSError as e:
+            self.log(f"[WARNING] Could not read search profile: {short_error(e)}")
+            return None
         if chosen == RANDOM_PROFILE or not profiles:
             return None
 
@@ -3689,18 +4897,21 @@ class AutoRewarderAPI:
                 f"[WARNING] Search profile '{chosen}' no longer exists. "
                 "Picking a new one."
             )
-        taken = [
-            AccountMetaManager(acc["id"]).get_search_profile()
-            for acc in self.account_manager.list()
-            if acc["id"] != account_id
-        ]
+        taken = []
+        for acc in self.account_manager.list():
+            if acc["id"] == account_id:
+                continue
+            try:
+                taken.append(AccountMetaManager(acc["id"]).get_search_profile())
+            except OSError:
+                continue
         picked = find_profile(profiles, choose_profile(profiles, taken))
         if picked is None:
             return None
         try:
             meta.set_search_profile(picked["id"])
         except OSError as e:
-            self.log(f"[WARNING] Could not save the search profile: {e}")
+            self.log(f"[WARNING] Could not save the search profile: {short_error(e)}")
         self.log(
             f"Assigned search interests '{picked.get('name', picked['id'])}' "
             f"to this account: {profile_summary(picked)}."
@@ -3732,7 +4943,7 @@ class AutoRewarderAPI:
         try:
             return AccountMetaManager(account_id).set_search_profile(profile_id)
         except OSError as e:
-            self.log(f"[WARNING] Failed to save search profile: {e}")
+            self.log(f"[WARNING] Failed to save search profile: {short_error(e)}")
             return False
 
     def _attempt_daily_set(self, mobile=False):
@@ -3760,7 +4971,7 @@ class AutoRewarderAPI:
             )
         except Exception as e:
             if not self._stop_event.is_set():
-                self.log(f"[WARNING] Daily tasks hit an error: {e}")
+                self.log(f"[WARNING] Daily tasks hit an error: {short_error(e)}")
         finally:
             self._set_page_load_timeout(DEFAULT_PAGE_LOAD_TIMEOUT)
 
@@ -3780,7 +4991,9 @@ class AutoRewarderAPI:
             else:
                 self.log("Daily tasks failed. Not marked as done for today.")
         except Exception as e:
-            self.log(f"[WARNING] Could not record the Daily tasks result: {e}")
+            self.log(
+                f"[WARNING] Could not record the Daily tasks result: {short_error(e)}"
+            )
         return success
 
     def _set_page_load_timeout(self, seconds):
@@ -3792,25 +5005,27 @@ class AutoRewarderAPI:
 
     def _ensure_driver_alive(self, mobile=False):
         """
-        Restart the browser if the Daily tasks left it crashed or windowless.
+        Restart the browser if searches or Daily tasks left it crashed.
 
-        Raises:
-            Exception: when a new browser can't be started.
+        Returns:
+            bool: True if the driver was restarted, False if it was already alive
+                or Stop was requested.
         """
         if self._stop_event.is_set():
-            return
+            return False
         try:
             _ = self._driver.current_url
-            return
+            return False
         except Exception:
             if self._stop_event.is_set():
-                return
+                return False
         self.log("[WARNING] The browser stopped responding. Restarting it.")
         try:
             self._driver.quit()
         except Exception:
             pass
         self._driver = self.driver_manager.setup_driver(mobile=mobile)
+        return True
 
     def _run_visual_search_if_needed(self):
         """
@@ -3825,7 +5040,9 @@ class AutoRewarderAPI:
             return self._perform_visual_search_task()
         except Exception as e:
             if not self._stop_event.is_set():
-                self.log(f"[WARNING] Visual search hit an error, skipping it: {e}")
+                self.log(
+                    f"[WARNING] Visual search hit an error, skipping it: {short_error(e)}"
+                )
             return False
         finally:
             self._set_page_load_timeout(DEFAULT_PAGE_LOAD_TIMEOUT)
@@ -3845,7 +5062,7 @@ class AutoRewarderAPI:
 
         if not self.global_settings.get_enable_visual_search():
             self.log("Visual Search disabled in Settings. Skipping.")
-            return False
+            return None
 
         force_visual_search = (
             not self._visual_search_attempted
@@ -3855,8 +5072,9 @@ class AutoRewarderAPI:
             not self.daily_set.should_perform_visual_search()
             and not force_visual_search
         ):
+            self._visual_search_settled = True
             self.log("Visual Search already completed today. Skipping.")
-            return False
+            return None
 
         if force_visual_search:
             self.log("Force visual search is ON. Starting Visual Search task...")
@@ -3866,8 +5084,21 @@ class AutoRewarderAPI:
             )
 
         self._visual_search_attempted = True
+        self._visual_search_settled = True
         used_images = self.daily_set.get_used_visual_search_images()
         mission_url = getattr(self.daily_set, "visual_search_url", None)
+
+        # If earlier progress is unknown, read it before the attempt so the
+        # post-attempt check can detect an increment (AC55b).
+        if getattr(self.daily_set, "visual_search_progress", None) is None:
+            try:
+                before = self.daily_set.read_visual_search_progress(self._driver)
+                if before is not None:
+                    self.daily_set.visual_search_progress = before
+            except Exception as e:
+                self.log(
+                    f"[WARNING] Could not read visual search progress before attempt: {short_error(e)}"
+                )
 
         # Surface to search from: None lets the engine use its own order; the
         # second pass forces the other one when Rewards ignored the first.
@@ -3938,7 +5169,7 @@ class AutoRewarderAPI:
                 return True
 
             except Exception as e:
-                self.log(f"[WARNING] Visual search failed: {e}")
+                self.log(f"[WARNING] Visual search failed: {short_error(e)}")
                 return False
 
             finally:
@@ -3947,17 +5178,19 @@ class AutoRewarderAPI:
                         os.remove(image_path)
                     except Exception as e:
                         self.log(
-                            f"[WARNING] Failed to remove temporary image file: {e}"
+                            f"[WARNING] Failed to remove temporary image file: {short_error(e)}"
                         )
 
         return False
 
     def _check_visual_search_credited(self):
-        """Return the Rewards mission status after a visual-search attempt."""
+        """Return True if progress rose or reached total, False if unchanged, None if unknown."""
         try:
             progress = self.daily_set.read_visual_search_progress(self._driver)
         except Exception as e:
-            self.log(f"[WARNING] Could not read the visual search mission: {e}")
+            self.log(
+                f"[WARNING] Could not read the visual search mission: {short_error(e)}"
+            )
             return None
 
         if progress is None:
@@ -3967,7 +5200,12 @@ class AutoRewarderAPI:
         before = getattr(self.daily_set, "visual_search_progress", None)
         was = f" (was {before[0]}/{before[1]})" if before else ""
         self.log(f"Rewards visual search streak: {done}/{total}{was}")
-        return done > 0
+        self.daily_set.visual_search_progress = (done, total)
+        if total > 0 and done >= total:
+            return True
+        if before is not None and len(before) == 2 and before[1] == total:
+            return done > before[0]
+        return None
 
     def _run_phase(self, mobile, count, do_daily_set, search_delay_range):
         """
@@ -3986,24 +5224,33 @@ class AutoRewarderAPI:
             f"=== {label} phase — {count} {'queries' if count != 1 else 'query'} ==="
         )
 
-        queries_to_search = self._build_queries(count, mobile=mobile)
-        if not queries_to_search:
-            self.log(f"[WARNING] {label}: no queries available. Skipping phase.")
-            if self.history is not None:
-                self.history.add_to_history(
-                    "N/A", f"[ERROR] {label}: no queries available"
-                )
+        try:
+            queries_to_search = self._build_queries(count, mobile=mobile)
+            if not queries_to_search:
+                self.log(f"[WARNING] {label}: no queries available. Skipping phase.")
+                if self.history is not None:
+                    self.history.add_to_history(
+                        "N/A", f"[ERROR] {label}: no queries available"
+                    )
+                return {
+                    "expected": count,
+                    "completed": 0,
+                    "daily_success": None,
+                    "error": "no_queries",
+                }
+        except Exception as e:
+            self.log(f"[ERROR] Could not prepare {label} phase: {short_error(e)}")
             return {
                 "expected": count,
                 "completed": 0,
                 "daily_success": None,
-                "error": "no_queries",
+                "error": "phase_failed",
             }
 
         try:
             self._driver = self.driver_manager.setup_driver(mobile=mobile)
         except Exception as e:
-            self.log(f"[ERROR] Could not start {label} driver: {e}")
+            self.log(f"[ERROR] Could not start {label} driver: {short_error(e)}")
             return {
                 "expected": count,
                 "completed": 0,
@@ -4018,27 +5265,70 @@ class AutoRewarderAPI:
             eta.start_phase()
         try:
             ran_daily_set = False
+            daily_restarted = False
 
             def run_searches_block():
                 """Do this phase's searches and tally the ones that landed."""
-                nonlocal done
+                nonlocal done, phase_error
                 if self._stop_event.is_set():
                     return
-                done = self.search_engine.perform_searches(
-                    self._driver,
-                    queries_to_search,
-                    mobile=mobile,
-                    stop_event=self._stop_event,
-                    search_delay_range=search_delay_range,
-                    on_search_done=self._on_search_done,
-                )
-                # Tally successful searches against the right platform bucket.
-                bucket = "mobile" if mobile else "pc"
-                self._session_counts[bucket] += int(done or 0)
+                error_before = phase_error
+                todo = list(queries_to_search)
+                restarts = 0
+                while True:
+                    attempted = 0
+
+                    def search_done(succeeded):
+                        nonlocal attempted
+                        attempted += 1
+                        self._on_search_done(succeeded)
+
+                    landed = int(
+                        self.search_engine.perform_searches(
+                            self._driver,
+                            todo,
+                            mobile=mobile,
+                            stop_event=self._stop_event,
+                            search_delay_range=search_delay_range,
+                            on_search_done=search_done,
+                        )
+                        or 0
+                    )
+                    done += landed
+                    # Tally successful searches against the right platform bucket.
+                    self._session_counts["mobile" if mobile else "pc"] += landed
+                    if self._stop_event.is_set():
+                        return
+                    search_error = self.search_engine.last_search_error
+                    if search_error != "browser_crashed":
+                        phase_error = (
+                            search_error
+                            if search_error == "no_internet"
+                            else error_before
+                        )
+                        return
+
+                    # The browser died, for example because the PC slept.
+                    phase_error = "browser_crashed"
+                    del todo[: max(attempted, landed)]
+                    if not todo or restarts >= MAX_SEARCH_RESTARTS:
+                        break
+                    restarts += 1
+                    self.log(
+                        "[WARNING] Continuing with the remaining "
+                        f"{len(todo)} searches in a new browser."
+                    )
+                    # After a sleep the network needs a moment to come back.
+                    if self._sleep_with_stop(5.0):
+                        return
+                    self._ensure_driver_alive(mobile=mobile)
+                if do_daily_set:
+                    # Daily tasks and the visual search still need a browser.
+                    self._ensure_driver_alive(mobile=mobile)
 
             def run_daily_set_block():
                 """Run the Daily Set if this phase may and it is still due."""
-                nonlocal ran_daily_set, daily_success, phase_error
+                nonlocal ran_daily_set, daily_restarted, daily_success, phase_error
                 if not do_daily_set or self._stop_event.is_set():
                     return
                 if not self.global_settings.get_enable_daily_tasks():
@@ -4046,7 +5336,7 @@ class AutoRewarderAPI:
                     return
                 if self.daily_set is None:
                     daily_success = False
-                    phase_error = "daily_tasks_unavailable"
+                    phase_error = phase_error or "daily_tasks_unavailable"
                     return
 
                 if self.daily_set.should_perform_daily_set():
@@ -4065,14 +5355,30 @@ class AutoRewarderAPI:
 
                 ran_daily_set = True
                 daily_success = self._attempt_daily_set(mobile=mobile)
+                # If Daily tasks failed and the browser died, restart once and retry once.
                 if not daily_success and not self._stop_event.is_set():
-                    phase_error = "daily_tasks_failed"
+                    restarted = self._ensure_driver_alive(mobile=mobile)
+                    if restarted:
+                        daily_restarted = True
+                    if restarted and not self._stop_event.is_set():
+                        self.log("Retrying Daily tasks once on the restarted browser.")
+                        daily_success = self._attempt_daily_set(mobile=mobile)
+                if eta is not None:
+                    eta.finish_daily_tasks()
+                if not daily_success and not self._stop_event.is_set():
+                    phase_error = phase_error or "daily_tasks_failed"
                 # The searches or the visual search still have to run after this.
-                self._ensure_driver_alive(mobile=mobile)
+                if self._ensure_driver_alive(mobile=mobile):
+                    daily_restarted = True
 
             # Daily-first banks the fixed points before the long search phase.
             daily_first = do_daily_set and self.get_daily_first()
             if daily_first:
+                # Daily tasks can't wait for the internet themselves.
+                try:
+                    self.search_engine.open_bing(self._driver, self._stop_event)
+                except Exception:
+                    pass
                 run_daily_set_block()
                 run_searches_block()
             else:
@@ -4084,10 +5390,14 @@ class AutoRewarderAPI:
             if do_daily_set and not self._stop_event.is_set():
                 self._run_visual_search_if_needed()
 
-            # Scrape the balance from the current page when the Daily Set did not
-            # already do it: mobile phase, an already-done day, or a daily-first
-            # run whose only scrape predates these searches.
-            if (not ran_daily_set or daily_first) and not self._stop_event.is_set():
+            # Scrape the balance when Daily Set didn't run, after daily_first
+            # searches, or after a restart when the first scrape failed.
+            need_balance_after_restart = daily_restarted and not getattr(
+                self, "_balance_scraped_this_run", False
+            )
+            if (
+                not ran_daily_set or daily_first or need_balance_after_restart
+            ) and not self._stop_event.is_set():
                 self._try_scrape_balance()
 
             return {
@@ -4098,18 +5408,21 @@ class AutoRewarderAPI:
             }
 
         except Exception as e:
-            self.log(f"[ERROR] {label} phase failed: {e}")
+            self.log(f"[ERROR] {label} phase failed: {short_error(e)}")
             return {
                 "expected": count,
                 "completed": int(done or 0),
                 "daily_success": daily_success,
-                "error": "phase_failed",
+                # A failed restart after a crash lands here too.
+                "error": (
+                    phase_error if phase_error == "browser_crashed" else "phase_failed"
+                ),
             }
 
         finally:
             try:
                 self._driver.quit()
             except Exception as e:
-                self.log(f"[WARNING] Error closing driver: {e}")
+                self.log(f"[WARNING] Error closing driver: {short_error(e)}")
             self._driver = None
             time.sleep(0.5)

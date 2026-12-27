@@ -1,6 +1,5 @@
 """App-wide global settings persistence."""
 
-import json
 import os
 
 from ..batch_pacing import (
@@ -9,93 +8,15 @@ from ..batch_pacing import (
     validate_batch_pacing,
 )
 from ..config import APP_DIR, GLOBAL_SETTINGS_PATH
+from ..json_store import (
+    UNREADABLE,
+    read_json as _read_json,
+    write_json as _write_json,
+)
 
 SCHEMA_VERSION = 3
 
 MAX_MANUAL_SEARCH_DELAY = 1800.0  # 30 min
-
-# Returned by _read_json when the file is there but couldn't be read. Distinct
-# from `default`, which means "there is nothing to read": a file we failed to
-# read still holds the user's settings, and must never be written over.
-UNREADABLE = object()
-
-
-def _read_json(path, default):
-    """
-    Read a JSON file.
-
-    A file whose content is malformed is moved aside as .backup and `default` is
-    returned — the file is beyond saving. A file that merely can't be opened
-    right now (a Windows lock from Defender, the indexer, or a second instance
-    mid-write) is retried and then reported as UNREADABLE, and left untouched:
-    quarantining it there used to cost the user every setting they had.
-    """
-    import time as _time
-
-    if not os.path.exists(path):
-        return default
-
-    for attempt in range(4):
-        try:
-            with open(path, "r", encoding="utf-8") as file:
-                return json.load(file)
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-            backup_path = path + ".backup"
-            if os.path.exists(backup_path):
-                try:
-                    os.remove(backup_path)
-                except OSError:
-                    pass
-            try:
-                os.replace(path, backup_path)
-            except OSError:
-                pass
-            return default
-        except OSError:
-            _time.sleep(0.15 * (attempt + 1))
-
-    return UNREADABLE
-
-
-def _write_json(path, data):
-    """
-    Atomically write JSON via a temp file rename, with a retry loop that
-    tolerates transient Windows locks (Defender, indexer, another instance
-    briefly holding the file). A stale `.tmp` from a previous crashed write
-    is removed before the write so its file attributes don't block us.
-
-    Args:
-        path: target file path to write
-        data: JSON-serializable data to write
-
-    Raises:
-        OSError: If the file cannot be written.
-    """
-    import time as _time
-
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp_path = path + ".tmp"
-
-    if os.path.exists(temp_path):
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-
-    last_err = None
-    for attempt in range(4):
-        try:
-            with open(temp_path, "w", encoding="utf-8") as file:
-                json.dump(data, file, indent=4)
-            os.replace(temp_path, path)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(0.15 * (attempt + 1))
-        except OSError as e:
-            last_err = e
-            _time.sleep(0.1)
-    raise last_err if last_err else OSError(f"Could not write {path}")
 
 
 class GlobalSettingsManager:
@@ -207,9 +128,13 @@ class GlobalSettingsManager:
             return dict(self._last_good) if self._last_good else defaults
 
         if not isinstance(settings, dict):
-            # Recovery path: recreate defaults. If the write fails (e.g.
-            # transient Windows lock), don't crash the read — caller still
-            # gets a valid default dict.
+            # Recovery path: keep a backup copy before recreating defaults.
+            try:
+                from ..json_store import _backup_corrupt_file
+
+                _backup_corrupt_file(self.path)
+            except OSError:
+                pass
             try:
                 self.save_settings(defaults)
             except OSError:
@@ -225,6 +150,13 @@ class GlobalSettingsManager:
     def save_settings(self, settings):
         """Persist settings to disk."""
         _write_json(self.path, settings)
+        # A lock right after this write must not bring the old values back.
+        self._last_good = dict(settings)
+
+    def is_readable(self):
+        """Return True when the values in hand came from disk, not from defaults."""
+        self.get_settings()
+        return self._read_ok or bool(self._last_good)
 
     def settings_for_update(self):
         """

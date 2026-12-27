@@ -1,9 +1,10 @@
 """Per-account metadata persistence (first_setup_done, schedule)."""
 
-import json
 import os
 
 from ..config import account_dir, account_meta_path
+from ..json_store import read_json_strict as _read_json_strict
+from ..json_store import write_json as _write_json
 
 DEFAULT_ACCOUNT_SCHEDULE = {
     # Master toggle for this account's scheduled headless run.
@@ -37,73 +38,9 @@ def default_account_schedule():
     return dict(DEFAULT_ACCOUNT_SCHEDULE)
 
 
-def _read_json(path, default):
-    """Read a JSON file. On any parse/IO failure, back it up as .backup and return default."""
-    if not os.path.exists(path):
-        return default
-
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            data = json.load(file)
-            return data
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, OSError):
-        backup_path = path + ".backup"
-        if os.path.exists(backup_path):
-            try:
-                os.remove(backup_path)
-            except OSError:
-                pass
-        try:
-            os.replace(path, backup_path)
-        except OSError:
-            pass
-        return default
-
-
-def _write_json(path, data):
-    """
-    Atomically write JSON via a temp file rename, with a retry loop that
-    tolerates transient Windows locks (Defender, indexer, another instance
-    briefly holding the file). A stale `.tmp` from a previous crashed write
-    is removed before the write so its file attributes don't block us.
-
-    Args:
-        path: target file path to write
-        data: JSON-serializable data to write
-
-    Raises:
-        OSError: If the file cannot be written.
-    """
-    import time as _time
-
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp_path = path + ".tmp"
-
-    if os.path.exists(temp_path):
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-
-    last_err = None
-    for attempt in range(4):
-        try:
-            with open(temp_path, "w", encoding="utf-8") as file:
-                json.dump(data, file, indent=4)
-            os.replace(temp_path, path)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(0.15 * (attempt + 1))
-        except OSError as e:
-            last_err = e
-            _time.sleep(0.1)
-    raise last_err if last_err else OSError(f"Could not write {path}")
-
-
 class AccountMetaManager:
     """
-    Per-account metadata (currently just first_setup_done).
+    Per-account metadata (first_setup_done, schedule, dashboard_variant, search_profile).
     Stored at accounts/<account_id>/meta.json.
     """
 
@@ -116,7 +53,11 @@ class AccountMetaManager:
         self.path = account_meta_path(account_id)
 
     def get_meta(self):
-        """Return per-account meta merged with defaults."""
+        """Return per-account meta merged with defaults.
+
+        Raises OSError when meta.json exists on disk but is locked/unreadable,
+        so read-modify-write callers never wipe user settings.
+        """
         defaults = {"first_setup_done": False}
 
         if not os.path.exists(account_dir(self.account_id)):
@@ -132,7 +73,7 @@ class AccountMetaManager:
                 pass
             return defaults
 
-        meta = _read_json(self.path, None)
+        meta = _read_json_strict(self.path, None)
         if not isinstance(meta, dict):
             try:
                 self.save_meta(defaults)

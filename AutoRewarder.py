@@ -18,6 +18,15 @@ Usage:
 import argparse
 import os
 import sys
+import threading
+
+
+def tray_icon_path(assets_dir, platform_name=None):
+    """Return the platform-appropriate tray icon path (icon.ico on Windows, icon.png on Linux)."""
+    plat = platform_name or sys.platform
+    filename = "icon.ico" if plat == "win32" else "icon.png"
+    return os.path.join(assets_dir, filename)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
@@ -38,12 +47,23 @@ if __name__ == "__main__":
         headless_main()
         sys.exit(0)
 
+    # Only one window at a time: show the running app (maybe hidden in the tray)
+    # and stop here, before anything reads or writes the shared files.
+    from src import single_instance
+
+    launch, channel = single_instance.claim_or_show_running()
+    if launch != single_instance.FIRST:
+        if launch == single_instance.STUCK:
+            single_instance.tell_stuck()
+        sys.exit(0)
+
     # GUI path — import webview + the API lazily so the headless path doesn't
     # pay for the pywebview import cost.
     import webview
 
     from src.api import AutoRewarderAPI
     from src.config import GUI_DIR, ASSETS_DIR
+    from src.errors import short_error
 
     api = AutoRewarderAPI()
     window = webview.create_window(
@@ -53,7 +73,7 @@ if __name__ == "__main__":
         width=640,
         height=840,
         resizable=False,
-        background_color="#080c16",
+        background_color="#0b0716",
     )
     api.set_window(window)  # pass window reference to AutoRewarderAPI for logging
 
@@ -74,10 +94,24 @@ if __name__ == "__main__":
                     # remaining windows open. Log to stdout (the main window is
                     # being destroyed, so evaluate_js logging isn't reliable
                     # here) and keep closing the rest.
-                    print(f"[WARNING] Could not close secondary window: {e}")
+                    print(
+                        f"[WARNING] Could not close secondary window: {short_error(e)}"
+                    )
+
+    # Without a window a run or a First Setup would go on unseen and keep this
+    # process alive, so the next launch could not open.
+    def _stop_run_and_free_app(*_args):
+        if channel is not None:
+            channel.mark_closing()
+        threading.Thread(target=api.shut_down).start()
 
     if window is not None:
+        # In this order: closing the others can take a moment, and until the app
+        # is marked as closing it would tell a new launch that it is open.
+        window.events.closed += _stop_run_and_free_app
         window.events.closed += _destroy_secondary_windows
+        if channel is not None:
+            channel.show = lambda: single_instance.show_window(window)
 
     # User-controlled: when False, the X button quits the app normally and
     # we don't install the tray at all. Read once at startup — flipping the
@@ -92,7 +126,7 @@ if __name__ == "__main__":
             import pystray  # type: ignore
             from PIL import Image
         except Exception as e:
-            print(f"[WARNING] Tray disabled: {e}")
+            print(f"[WARNING] Tray disabled: {short_error(e)}")
             return None
 
         def on_closing():
@@ -122,7 +156,7 @@ if __name__ == "__main__":
                 pass
 
         try:
-            with Image.open(os.path.join(ASSETS_DIR, "icon.ico")) as img:
+            with Image.open(tray_icon_path(ASSETS_DIR)) as img:
                 image = img.copy()
         except Exception:
             image = Image.new("RGB", (64, 64), (0, 0, 0))

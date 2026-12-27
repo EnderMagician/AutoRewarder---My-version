@@ -7,9 +7,14 @@ import random
 import time
 from urllib.parse import urlencode, urlparse
 from selenium.webdriver.common.keys import Keys
-from selenium.common.exceptions import NoSuchElementException, WebDriverException
+from selenium.common.exceptions import (
+    JavascriptException,
+    NoSuchElementException,
+    WebDriverException,
+)
 from selenium.webdriver.common.by import By
 
+from ..errors import is_browser_dead, is_network_error, short_error
 from ..utils import human_typing
 from ..emulator import HumanBehavior
 
@@ -124,6 +129,10 @@ VISUAL_SEARCH_RESULT_URL_MARKERS = ("form=sbi", "iss=sbi", "bcid=", "view=detail
 
 BING_HOME_URL = "https://www.bing.com"
 
+# Without internet, try again this often (seconds) and at most this many times.
+OFFLINE_RETRY_SECONDS = 10
+OFFLINE_MAX_RETRIES = 30
+
 # Random pauses between searches, on top of coffee breaks:
 # (chance per search, shortest, longest) in seconds. A message, a phone
 # call, a look at something else; they are what make the gaps irregular.
@@ -214,6 +223,8 @@ class SearchEngine:
         # Surface the last successful search ran on, so the caller can ask for
         # the other one when Rewards doesn't credit that one.
         self.last_search_url = None
+        # "browser_crashed" or "no_internet" when that ended the last perform_searches().
+        self.last_search_error = None
 
     def _log(self, message):
         """
@@ -265,8 +276,18 @@ class SearchEngine:
                 return random.sample(all_queries, num_needed)
 
         except FileNotFoundError:
-            self._log(f"[ERROR] File {filepath} not found!")
-            self._add_to_history("N/A", f"[ERROR] File {filepath} not found")
+            self._log("[ERROR] Queries file not found.")
+            try:
+                self._add_to_history("N/A", "[ERROR] Queries file not found")
+            except Exception:
+                pass
+            return []
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
+            self._log(f"[ERROR] Could not load queries file: {short_error(e)}")
+            try:
+                self._add_to_history("N/A", "[ERROR] Could not load queries file")
+            except Exception:
+                pass
             return []
 
     def get_coffee_break_count(self):
@@ -284,6 +305,39 @@ class SearchEngine:
         # 20% of the time, take a break after 10-15 searches
         else:
             return random.randint(*COFFEE_BREAK_LONG[0])
+
+    def open_bing(self, driver, stop_event=None):
+        """
+        Open the Bing homepage, waiting up to five minutes for the internet.
+
+        After a sleep or a Wi-Fi drop the connection needs a moment, and every
+        search until then would be lost.
+
+        Returns:
+            bool: True when Bing is open, False when Stop was requested or there
+                is still no internet (last_search_error is "no_internet" then).
+        """
+        for attempt in range(OFFLINE_MAX_RETRIES + 1):
+            try:
+                driver.get(BING_HOME_URL)
+            except WebDriverException as e:
+                if not is_network_error(e):
+                    raise
+            else:
+                if attempt:
+                    self._log("The internet connection is back. Continuing.")
+                return True
+            if attempt == 0:
+                self._log("[WARNING] No internet connection. Waiting for it...")
+            if attempt == OFFLINE_MAX_RETRIES:
+                break
+            if stop_event is None:
+                time.sleep(OFFLINE_RETRY_SECONDS)
+            elif stop_event.wait(OFFLINE_RETRY_SECONDS):
+                return False
+        self.last_search_error = "no_internet"
+        self._log("[ERROR] Still no internet connection. Searches ended.")
+        return False
 
     def perform_searches(
         self,
@@ -328,6 +382,7 @@ class SearchEngine:
         next_coffee_break = self.get_coffee_break_count()
         searches_since_break = 0
         successful = 0
+        self.last_search_error = None
         # True while the browser shows a web results page whose search box
         # the next query can be typed into.
         on_results = False
@@ -347,10 +402,17 @@ class SearchEngine:
             succeeded = False
             try:
                 if not on_results or random.random() >= REFINE_FROM_RESULTS:
-                    driver.get(BING_HOME_URL)
+                    if not self.open_bing(driver, stop_event):
+                        return successful
                     on_results = False
-                # Random delay to mimic human behavior
-                time.sleep(search_delay(delay_min, delay_max))
+                # Interruptible delay to mimic human behavior.
+                delay = search_delay(delay_min, delay_max)
+                if stop_event is not None:
+                    if stop_event.wait(delay):
+                        self._log("Stop requested during search delay — halting.")
+                        return successful
+                else:
+                    time.sleep(delay)
 
                 searches_since_break += 1
 
@@ -382,11 +444,18 @@ class SearchEngine:
                 # Log the search query in log area
                 self._log(f"Search #{i + 1}: {query}")
 
-                self._enter_query(driver, human, query, mobile)
-                on_results = True
-
-                # Wait for result to load
-                time.sleep(random.uniform(2, 4))
+                for _attempt in range(3):
+                    self._enter_query(driver, human, query, mobile)
+                    # Wait for result to load
+                    time.sleep(random.uniform(2, 4))
+                    if not self._on_error_page(driver):
+                        break
+                    # Sent without internet: it never reached Bing.
+                    self._log("[WARNING] The results did not load. Searching again.")
+                    if not self.open_bing(driver, stop_event):
+                        return successful
+                else:
+                    raise WebDriverException("The results page did not load.")
 
                 chosen_tab = self._browse_results(driver, human)
                 if chosen_tab == "All" and random.random() < OPEN_RESULT_CHANCE:
@@ -396,32 +465,72 @@ class SearchEngine:
                 # Images, Videos and News pages search their own vertical.
                 on_results = chosen_tab == "All" and self._on_bing_results(driver)
 
-                # Add to history.json
-                self._add_to_history(query, "Success")
+                # Count the completed search BEFORE history I/O so a locked
+                # history.json never drops a finished search.
                 successful += 1
                 succeeded = True
+                try:
+                    self._add_to_history(query, "Success")
+                except Exception as hist_err:
+                    self._log(
+                        f"[WARNING] Could not record search history: {short_error(hist_err)}"
+                    )
 
             except NoSuchElementException:
                 if stop_event is not None and stop_event.is_set():
                     return successful
                 on_results = False
                 self._log(f"[ERROR] Search box not found on attempt #{i+1}")
-                self._add_to_history(query, "[ERROR] Search box not found")
+                try:
+                    self._add_to_history(query, "[ERROR] Search box not found")
+                except Exception:
+                    pass
 
             except WebDriverException as e:
                 if stop_event is not None and stop_event.is_set():
                     return successful
                 on_results = False
-                short_error = str(e).split("\n")[0][:28]
-                self._log(f"[ERROR] WebDriver error on attempt #{i+1}: {short_error}")
-                self._add_to_history(query, f"[ERROR] WebDriver Error: {short_error}")
+                err_text = short_error(e)
+                if is_browser_dead(e):
+                    self.last_search_error = "browser_crashed"
+                    self._log(
+                        f"[ERROR] Browser stopped responding on attempt #{i+1}: {err_text}"
+                    )
+                    try:
+                        self._add_to_history(
+                            query, f"[ERROR] Browser crashed: {err_text}"
+                        )
+                    except Exception:
+                        pass
+                    return successful
+                self._log(f"[ERROR] WebDriver error on attempt #{i+1}: {err_text}")
+                try:
+                    self._add_to_history(query, f"[ERROR] WebDriver Error: {err_text}")
+                except Exception:
+                    pass
 
             except Exception as e:
                 if stop_event is not None and stop_event.is_set():
                     return successful
                 on_results = False
-                self._log(f"[ERROR] Unknown error on attempt #{i+1}: {e}")
-                self._add_to_history(query, f"[ERROR] Unknown Error: {str(e)[:50]}")
+                err_text = short_error(e)
+                if is_browser_dead(e):
+                    self.last_search_error = "browser_crashed"
+                    self._log(
+                        f"[ERROR] Browser stopped responding on attempt #{i+1}: {err_text}"
+                    )
+                    try:
+                        self._add_to_history(
+                            query, f"[ERROR] Browser crashed: {err_text}"
+                        )
+                    except Exception:
+                        pass
+                    return successful
+                self._log(f"[ERROR] Unknown error on attempt #{i+1}: {err_text}")
+                try:
+                    self._add_to_history(query, f"[ERROR] Unknown Error: {err_text}")
+                except Exception:
+                    pass
 
             if on_search_done is not None:
                 try:
@@ -542,9 +651,9 @@ class SearchEngine:
                 chosen_tab["name"] = "All"
 
             except WebDriverException as e:
-                short_error = str(e).split("\n")[0][:28]
+                err_text = short_error(e)
                 self._log(
-                    f"[WARNING] WebDriver error when switching to {chosen_tab['name']}: {short_error}."
+                    f"[WARNING] WebDriver error when switching to {chosen_tab['name']}: {err_text}."
                 )
                 self._log("Staying on 'All'.")
 
@@ -555,9 +664,9 @@ class SearchEngine:
             if chosen_tab["name"] == "All":
                 human.scroll_page()
         except WebDriverException as e:
-            short_error = str(e).split("\n")[0][:28]
+            err_text = short_error(e)
             self._log(
-                f"[WARNING] WebDriver error when scrolling: {short_error}. Continuing."
+                f"[WARNING] WebDriver error when scrolling: {err_text}. Continuing."
             )
 
         # Pause after scrolling
@@ -571,7 +680,14 @@ class SearchEngine:
 
     def _close_extra_bing_tabs(self, driver, main_tab):
         """Close Bing tabs a click opened, and return to `main_tab`."""
-        new_tabs = [tab for tab in driver.window_handles if tab != main_tab]
+        try:
+            handles = list(driver.window_handles)
+        except WebDriverException as e:
+            self._log(
+                f"[WARNING] WebDriver error reading tabs: {short_error(e)}. Continuing."
+            )
+            return
+        new_tabs = [tab for tab in handles if tab != main_tab]
         for tab in new_tabs:
             try:
                 driver.switch_to.window(tab)
@@ -582,13 +698,15 @@ class SearchEngine:
                     continue
                 driver.close()
             except WebDriverException as e:
-                short_error = str(e).split("\n")[0][:28]
                 self._log(
-                    f"[WARNING] WebDriver error when closing tab: {short_error}. Continuing."
+                    f"[WARNING] WebDriver error when closing tab: {short_error(e)}. Continuing."
                 )
 
-        if main_tab in driver.window_handles:
-            driver.switch_to.window(main_tab)
+        try:
+            if main_tab in driver.window_handles:
+                driver.switch_to.window(main_tab)
+        except WebDriverException:
+            pass
 
     def _read_a_result(self, driver, human):
         """
@@ -611,6 +729,7 @@ class SearchEngine:
             return
 
         link = random.choices(links, weights=RESULT_RANK_WEIGHTS[: len(links)])[0]
+        opened = []
         main_tab = driver.current_window_handle
         before = set(driver.window_handles)
         try:
@@ -629,22 +748,44 @@ class SearchEngine:
                 human.pause(5, 15)
 
             if opened:
-                driver.close()
+                for tab in opened:
+                    try:
+                        driver.switch_to.window(tab)
+                        driver.close()
+                    except WebDriverException:
+                        pass
                 driver.switch_to.window(main_tab)
             else:
                 driver.back()
             human.pause(1.5, 3)
         except WebDriverException as e:
-            short_error = str(e).split("\n")[0][:28]
-            self._log(f"[WARNING] Couldn't read the result: {short_error}. Continuing.")
+            self._log(
+                f"[WARNING] Couldn't read the result: {short_error(e)}. Continuing."
+            )
+            for tab in opened:
+                try:
+                    driver.switch_to.window(tab)
+                    driver.close()
+                except WebDriverException:
+                    pass
             try:
                 if main_tab in driver.window_handles:
                     driver.switch_to.window(main_tab)
             except WebDriverException:
                 pass
 
+    def _on_error_page(self, driver):
+        """True when Edge shows its own error page; current_url hides that."""
+        try:
+            address = driver.execute_script("return location.href")
+        except JavascriptException:
+            return False
+        return str(address).startswith("chrome-error:")
+
     def _on_bing_results(self, driver):
         """True when the current page is a Bing web results page."""
+        if self._on_error_page(driver):
+            return False
         try:
             parsed = urlparse(driver.current_url)
         except WebDriverException:
@@ -835,7 +976,7 @@ class SearchEngine:
             with open(image_path, "rb") as image:
                 payload = base64.b64encode(image.read()).decode("ascii")
         except OSError as e:
-            self._log(f"[INFO] Could not read the image to drop it: {e}")
+            self._log(f"[INFO] Could not read the image to drop it: {short_error(e)}")
             return False
 
         before = self._upload_zone_state(driver)
@@ -845,8 +986,8 @@ class SearchEngine:
                 _DROP_IMAGE_JS, payload, os.path.basename(image_path), target
             )
         except WebDriverException as e:
-            short_error = str(e).split("\n")[0][:40]
-            self._log(f"[INFO] Drop upload failed ({short_error}).")
+            err_text = short_error(e)
+            self._log(f"[INFO] Drop upload failed ({err_text}).")
             return False
 
         if not files:
@@ -1140,10 +1281,10 @@ class SearchEngine:
         if error is None:
             reason = "timed out"
         else:
-            short_error = str(error).split("\n")[0][:80].strip()
+            err_msg = short_error(error, max_len=80)
             reason = (
-                f"{type(error).__name__}: {short_error}"
-                if short_error
+                f"{type(error).__name__}: {err_msg}"
+                if err_msg
                 else type(error).__name__
             )
 
@@ -1255,27 +1396,20 @@ class SearchEngine:
                 time.sleep(poll_interval)
 
         except WebDriverException as e:
-            short_error = str(e).split("\n")[0][:40]
-            self._log(f"[INFO] Could not browse to the image results ({short_error}).")
+            err_text = short_error(e)
+            self._log(f"[INFO] Could not browse to the image results ({err_text}).")
             return False
 
     def other_surface_url(self):
         """
         The surface to try when Rewards ignored the search we just made.
-
-        Which surface credits the streak is Microsoft's call and has changed
-        before, so the caller retries on the other one rather than trusting
-        our own ordering.
-
-        Returns:
-            str: The other surface's URL, or None if the last search's surface
-                isn't known.
+        Prefers the mission link read off the dashboard when available.
         """
         if not self.last_search_url:
             return None
 
         if "/images" in self.last_search_url:
-            return REWARDS_VISUAL_SEARCH_URL
+            return getattr(self, "entry_url", None) or REWARDS_VISUAL_SEARCH_URL
 
         return VISUAL_SEARCH_IMAGES_URL
 
@@ -1301,6 +1435,7 @@ class SearchEngine:
         """
         from ..config import APP_DIR
 
+        self.last_search_url = None
         # In --onefile environments, aggressive polling overloads msedgedriver
         # and causes a GetHandleVerifier crash, so portable builds look for
         # elements at a slower pace.
@@ -1315,6 +1450,7 @@ class SearchEngine:
         step = "opening Bing"
 
         mission_url = entry_url or REWARDS_VISUAL_SEARCH_URL
+        self.entry_url = entry_url
 
         query = self._pick_query()
 
@@ -1340,9 +1476,9 @@ class SearchEngine:
                 driver.get(mission_url)
                 time.sleep(random.uniform(1, 3))
             except WebDriverException as e:
-                short_error = str(e).split("\n")[0][:28]
+                err_text = short_error(e)
                 self._log(
-                    f"[INFO] Could not open the mission link ({short_error}). Continuing."
+                    f"[INFO] Could not open the mission link ({err_text}). Continuing."
                 )
 
             outcome = "no widget"
@@ -1370,12 +1506,10 @@ class SearchEngine:
 
                 if outcome == "no results":
                     # The upload went nowhere on this surface. The homepage and
-                    # the mission link share one uploader, so the only retry
-                    # worth the time is the other surface: Images.
+                    # the mission link share one uploader, so retry on the other
+                    # surface: Images <-> mission_url.
                     alternate = (
-                        mission_url
-                        if url == VISUAL_SEARCH_IMAGES_URL
-                        else VISUAL_SEARCH_IMAGES_URL
+                        mission_url if "/images" in url else VISUAL_SEARCH_IMAGES_URL
                     )
                     if url != alternate:
                         self._log(f"Retrying the visual search from {alternate}.")
@@ -1408,9 +1542,9 @@ class SearchEngine:
             try:
                 human.scroll_page()
             except WebDriverException as e:
-                short_error = str(e).split("\n")[0][:28]
+                err_text = short_error(e)
                 self._log(
-                    f"[WARNING] WebDriver error when scrolling visual search results: {short_error}. Continuing."
+                    f"[WARNING] WebDriver error when scrolling visual search results: {err_text}. Continuing."
                 )
 
             if stop_event is not None and stop_event.is_set():
@@ -1532,5 +1666,5 @@ class SearchEngine:
                 except OSError:
                     pass
 
-            self._log(f"[ERROR] Failed to process image {image_id}: {e}")
+            self._log(f"[ERROR] Failed to process image {image_id}: {short_error(e)}")
             return None

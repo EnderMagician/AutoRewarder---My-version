@@ -1,16 +1,102 @@
-/* Background logs window — matches the Dispatch history window (history.css).
-   Design tokens come from styles.css. */
-body { display: flex; min-height: 100%; overflow: hidden; background: var(--bg); }
-.logs-shell { display: flex; flex-direction: column; width: min(100%, 900px); height: 100vh; margin: 0 auto; padding: 28px; color: var(--text); }
-.logs-header { display: flex; justify-content: space-between; gap: 16px; align-items: end; flex-shrink: 0; border-bottom: 1px solid var(--line); padding-bottom: 16px; user-select: none; }
-.logs-header p { margin: 0 0 5px; color: var(--green); font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
-.logs-header h1 { margin: 0; font-size: 28px; letter-spacing: -.03em; }
-.logs-refresh { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted-strong); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
-.logs-refresh:hover:not(:disabled) { background: var(--surface-muted); color: var(--text); }
-.logs-refresh:focus-visible { outline: none; box-shadow: var(--focus); }
-.logs-refresh:disabled { opacity: .55; cursor: progress; }
-.logs-intro { flex-shrink: 0; margin: 16px 0 14px; color: var(--muted); }
-.logs-panel { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
-.logs-content { margin: 0; padding: 14px 16px; color: var(--muted-strong); font: 12px/1.6 "Cascadia Mono", Consolas, "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; }
-.logs-content.logs-empty { padding: 32px 16px; color: var(--muted); font-family: inherit; text-align: center; }
-.logs-content.logs-error { color: var(--red); }
+/* Outer Islands — Background logs window (from mockups/windows-v1.html) */
+
+html,
+body {
+  height: 100%;
+  background: var(--void-deep);
+}
+
+.win-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+
+.logs-shell {
+  position: relative;
+  z-index: 1;
+  height: 100vh;
+  padding: 20px 26px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.logs-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.logs-header h1 {
+  margin: 0;
+  font: 400 36px/1 var(--font-px);
+  color: var(--text);
+  text-shadow: 0 2px 0 #4a2f86, 0 0 18px #a970ff;
+}
+
+.logs-refresh {
+  font: 400 22px/1 var(--font-px);
+  color: var(--ok);
+  padding: 4px 10px;
+}
+
+.logs-refresh:hover:not(:disabled) {
+  color: var(--gold);
+}
+
+.logs-intro {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.logs-panel {
+  flex: 1;
+  min-height: 0;
+  background: transparent;
+  padding: 6px 0;
+  font: 12.5px/1.7 var(--font-mono);
+}
+
+.logs-content {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+  color: var(--text);
+}
+
+.logs-line {
+  padding-left: 10px;
+  text-indent: -10px;
+}
+
+.logs-line.g {
+  color: var(--ok);
+}
+
+.logs-line.a {
+  color: var(--warn);
+}
+
+.logs-line.r {
+  color: var(--danger);
+}
+
+.logs-line.d {
+  color: var(--muted);
+}
+
+.logs-empty {
+  color: var(--muted);
+}
+
+.logs-error {
+  color: var(--warn);
+}

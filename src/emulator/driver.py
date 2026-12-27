@@ -1,7 +1,30 @@
 """Edge WebDriver setup for per-account profiles."""
 
 from selenium import webdriver
+from selenium.common.exceptions import InvalidSessionIdException
 from selenium.webdriver.edge.options import Options
+
+from ..errors import short_error
+
+# Single shared page-load timeout (seconds) for driver setup, searches, and tasks.
+DEFAULT_PAGE_LOAD_TIMEOUT = 60
+
+
+def _fail_fast_once_closed(driver):
+    """
+    Make calls to a closed browser fail at once.
+
+    Selenium keeps trying to reach the ended driver program, about 16 seconds
+    per call on Windows, so a stopped run would take far too long to end.
+    """
+    send = driver.execute
+
+    def execute(*args, **kwargs):
+        if driver.service.process.poll() is not None:
+            raise InvalidSessionIdException("The browser was closed.")
+        return send(*args, **kwargs)
+
+    driver.execute = execute
 
 
 class DriverManager:
@@ -13,16 +36,18 @@ class DriverManager:
     different profile_path.
     """
 
-    def __init__(self, profile_path=None, hide_browser=False):
+    def __init__(self, profile_path=None, hide_browser=False, logger=None):
         """
         Args:
             profile_path (str | None): Absolute path to the Selenium --user-data-dir
                 directory. None when no account is selected (empty state). In that
                 case setup_driver will raise, since there is nothing to launch.
             hide_browser (bool): Whether to run the browser in headless mode.
+            logger (callable | None): Optional logging function.
         """
         self.profile_path = profile_path
         self.hide_browser = hide_browser
+        self.logger = logger
 
     # Safari on an iOS 26 iPhone, so Microsoft Rewards credits the searches
     # as mobile. From iOS 26 on, Safari freezes the OS token at 18_6 and only
@@ -99,6 +124,11 @@ class DriverManager:
             options.add_argument("--window-position=-32000,-32000")
 
         _driver = webdriver.Edge(options=options)
+        _fail_fast_once_closed(_driver)
+        try:
+            _driver.set_page_load_timeout(DEFAULT_PAGE_LOAD_TIMEOUT)
+        except Exception:
+            pass
 
         if mobile:
             # Turn the session into a genuine mobile one at the engine level.
@@ -135,9 +165,12 @@ class DriverManager:
                         "platform": "iPhone",
                     },
                 )
-            except Exception:
+            except Exception as e:
                 # CDP is best-effort; fall back to the UA+window-size flags.
-                pass
+                if self.logger:
+                    self.logger(
+                        f"[WARNING] Mobile CDP emulation failed, falling back to flags: {short_error(e)}"
+                    )
 
         return _driver
 

@@ -18,8 +18,8 @@ recovery (back up + reset) when the JSON file is unreadable.
 """
 
 import os
-import json
 from datetime import datetime
+from ..errors import short_error
 
 # Microsoft Rewards awards roughly these points per item. Used ONLY for the
 # estimated-points figure shown when no real balance has been scraped yet;
@@ -151,7 +151,12 @@ def scrape_points_balance_debug(driver):
     try:
         result = driver.execute_script(_SCRAPE_BALANCE_JS)
     except Exception as e:
-        return {"value": None, "via": None, "candidates": [], "error": str(e)[:120]}
+        return {
+            "value": None,
+            "via": None,
+            "candidates": [],
+            "error": short_error(e, max_len=120),
+        }
 
     if isinstance(result, dict):
         return result
@@ -313,40 +318,44 @@ class StatsManager:
         merged["recent_runs"] = self._trim_recent_runs(data.get("recent_runs"))
         return merged
 
-    def get_stats(self):
+    def get_stats(self, *, strict=False):
         """
         Retrieve the statistics from the JSON file. Returns a fresh default
-        structure if the file is missing; recovers (back up + reset) if it is
-        unreadable, mirroring HistoryManager.
+        structure if missing; backs up corrupt files; raises OSError when
+        `strict=True` and the file is locked.
         """
+        from ..json_store import _backup_corrupt_file, read_json_detailed
+
         if not os.path.exists(self.stats_file) or os.path.getsize(self.stats_file) == 0:
             return self._default()
 
-        try:
-            with open(self.stats_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-                if not isinstance(data, dict):
-                    raise ValueError("Stats data must be an object")
-                return self._merge_defaults(data)
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        data, status = read_json_detailed(self.stats_file, None)
+        if status == "unreadable":
+            if strict:
+                raise OSError(f"Stats file is locked: {self.stats_file}")
+            return getattr(self, "_last_good", None) or self._default()
+        if status == "corrupt" or not isinstance(data, dict):
             self._log(
                 "[ERROR] Stats file was unreadable or damaged. Starting with a fresh one."
             )
-            backup_path = self.stats_file + ".backup"
-            if os.path.exists(backup_path):
-                os.remove(backup_path)
-            os.replace(self.stats_file, backup_path)
+            if status == "ok":
+                _backup_corrupt_file(self.stats_file)
             fresh = self._default()
-            self.save_stats(fresh)
+            try:
+                self.save_stats(fresh)
+            except OSError:
+                pass
             return fresh
+        merged = self._merge_defaults(data)
+        self._last_good = merged
+        return merged
 
     def save_stats(self, data):
-        """Save the statistics to the JSON file atomically via a temp file."""
-        os.makedirs(os.path.dirname(self.stats_file), exist_ok=True)
-        temp_file = self.stats_file + ".tmp"
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-        os.replace(temp_file, self.stats_file)
+        """Save the statistics atomically with Windows lock retries."""
+        from ..json_store import write_json
+
+        write_json(self.stats_file, data)
+        self._last_good = data
 
     def update_balance(self, balance):
         """
@@ -363,7 +372,7 @@ class StatsManager:
         if balance is None:
             return self.get_stats()
 
-        stats = self.get_stats()
+        stats = self.get_stats(strict=True)
         stats["balance"]["previous"] = stats["balance"]["current"]
         stats["balance"]["current"] = int(balance)
         stats["balance"]["updated_at"] = datetime.now().isoformat(timespec="seconds")
@@ -379,24 +388,16 @@ class StatsManager:
         quest_tasks=0,
         balance=None,
         outcome=None,
+        merge_key=None,
     ):
         """
         Record one completed run: bump lifetime counters, refresh the
         last-session snapshot, fold in a freshly-scraped balance (if any), and
         add this run's activity to today's per-day aggregate.
 
-        Args:
-            pc_searches (int): successful PC searches this run.
-            mobile_searches (int): successful Mobile searches this run.
-            daily_cards (int): Daily Set cards newly completed (verified).
-            earn_cards (int): /earn point-earning cards opened this run.
-            quest_tasks (int): quest punchcard tasks opened this run.
-            balance (int | None): scraped real balance, or None if unavailable.
-            outcome (dict | None): structured run result with completed,
-                stopped, and error fields for the history ledger.
-
-        Returns:
-            dict: the updated stats structure (also persisted to disk).
+        When `merge_key` matches an existing entry in `recent_runs` written
+        earlier by the same batch, counts and points deltas are added to that
+        record instead of counting an extra run.
         """
         pc = max(0, int(pc_searches or 0))
         mobile = max(0, int(mobile_searches or 0))
@@ -424,15 +425,23 @@ class StatsManager:
             and quests == 0
             and (balance is None)
             and status == "completed"
+            and not merge_key
         ):
             return self.get_stats()
 
-        stats = self.get_stats()
+        stats = self.get_stats(strict=True)
         session_estimate = (
             pc * POINTS_PER_SEARCH
             + mobile * POINTS_PER_SEARCH
             + (cards + earn + quests) * POINTS_PER_CARD
         )
+
+        merge_target = None
+        if merge_key:
+            for existing in reversed(stats["recent_runs"]):
+                if existing.get("batch_run_key") == merge_key:
+                    merge_target = existing
+                    break
 
         lifetime = stats["lifetime"]
         lifetime["pc_searches"] += pc
@@ -440,7 +449,8 @@ class StatsManager:
         lifetime["daily_cards"] += cards
         lifetime["earn_cards"] = lifetime.get("earn_cards", 0) + earn
         lifetime["quest_tasks"] = lifetime.get("quest_tasks", 0) + quests
-        lifetime["runs"] += 1
+        if merge_target is None:
+            lifetime["runs"] += 1
         lifetime["points_estimate"] += session_estimate
 
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -462,19 +472,47 @@ class StatsManager:
             stats["balance"]["current"] = balance
             stats["balance"]["updated_at"] = now_iso
 
-        stats["last_session"] = {
-            "ended_at": now_iso,
-            "pc_searches": pc,
-            "mobile_searches": mobile,
-            "daily_cards": cards,
-            "earn_cards": earn,
-            "quest_tasks": quests,
-            "points_estimate": session_estimate,
-            "points_delta": points_delta,
-        }
-
-        stats["recent_runs"].append(
-            {
+        if merge_target is not None:
+            merge_target["ended_at"] = now_iso
+            merge_target["status"] = status
+            merge_target["error"] = str(error)[:120] if error else None
+            merge_target["pc_searches"] = merge_target.get("pc_searches", 0) + pc
+            merge_target["mobile_searches"] = (
+                merge_target.get("mobile_searches", 0) + mobile
+            )
+            merge_target["daily_cards"] = merge_target.get("daily_cards", 0) + cards
+            merge_target["earn_cards"] = merge_target.get("earn_cards", 0) + earn
+            merge_target["quest_tasks"] = merge_target.get("quest_tasks", 0) + quests
+            merge_target["points_estimate"] = (
+                merge_target.get("points_estimate", 0) + session_estimate
+            )
+            old_delta = merge_target.get("points_delta")
+            if points_delta is not None:
+                merge_target["points_delta"] = (
+                    old_delta if isinstance(old_delta, int) else 0
+                ) + points_delta
+            stats["last_session"] = {
+                "ended_at": now_iso,
+                "pc_searches": merge_target["pc_searches"],
+                "mobile_searches": merge_target["mobile_searches"],
+                "daily_cards": merge_target["daily_cards"],
+                "earn_cards": merge_target["earn_cards"],
+                "quest_tasks": merge_target["quest_tasks"],
+                "points_estimate": merge_target["points_estimate"],
+                "points_delta": merge_target["points_delta"],
+            }
+        else:
+            stats["last_session"] = {
+                "ended_at": now_iso,
+                "pc_searches": pc,
+                "mobile_searches": mobile,
+                "daily_cards": cards,
+                "earn_cards": earn,
+                "quest_tasks": quests,
+                "points_estimate": session_estimate,
+                "points_delta": points_delta,
+            }
+            entry = {
                 "ended_at": now_iso,
                 "status": status,
                 "error": str(error)[:120] if error else None,
@@ -486,12 +524,13 @@ class StatsManager:
                 "points_estimate": session_estimate,
                 "points_delta": points_delta,
             }
-        )
-        stats["recent_runs"] = self._trim_recent_runs(stats["recent_runs"])
+            if merge_key:
+                entry["batch_run_key"] = merge_key
+            stats["recent_runs"].append(entry)
+            stats["recent_runs"] = self._trim_recent_runs(stats["recent_runs"])
 
-        # Fold this run into today's per-day aggregate. Pre-existing day
-        # buckets from older stats.json files lack the earn/quests keys, so
-        # those are folded in .get-safely.
+        # Fold this run into today's per-day aggregate. Counts go to the day
+        # they happen; a retry merge does not increment today's run count.
         today = now_iso[:10]
         bucket = stats["daily"].setdefault(
             today, {"pc": 0, "mobile": 0, "cards": 0, "earn": 0, "quests": 0, "runs": 0}
@@ -501,7 +540,8 @@ class StatsManager:
         bucket["cards"] += cards
         bucket["earn"] = bucket.get("earn", 0) + earn
         bucket["quests"] = bucket.get("quests", 0) + quests
-        bucket["runs"] += 1
+        if merge_target is None:
+            bucket["runs"] += 1
         stats["daily"] = self._trim_daily(stats["daily"])
 
         self.save_stats(stats)

@@ -13,9 +13,11 @@ query file.
 """
 
 import json
+import re
 
 import requests
 
+from ..errors import redact, short_error
 from .locale import language_name
 
 # Provider -> default model used when the user leaves the model field blank.
@@ -92,22 +94,26 @@ def _http_error_reason(status):
     return f"HTTP {status}"
 
 
-def _log_http_error(logger, provider, resp):
-    """Translate a non-2xx response into a clear, actionable log line."""
+def _log_http_error(logger, provider, resp, api_key=""):
+    """Translate a non-2xx response into a clear, actionable, redacted log line."""
     if not logger:
         return
     reason = _http_error_reason(resp.status_code)
-    snippet = (resp.text or "").replace("\n", " ")[:200]
+    snippet = redact((resp.text or "").replace("\n", " "), (api_key,))[:200]
     logger(f"[WARNING] LLM ({provider}) request failed: {reason}. {snippet}")
 
 
-def _normalize_base_url(base_url):
-    """Normalize the base URL to ensure it ends with '/v1'."""
-    url = base_url.strip().rstrip("/")
+_VERSION_PATH_RE = re.compile(r"/v\d+(?:alpha|beta)?(?:/|$)", re.IGNORECASE)
 
-    if not url.endswith("/v1"):
-        url += "/v1"
-    return url
+
+def _normalize_base_url(base_url):
+    """Normalize a base URL, keeping explicit versioned paths like /v1beta/openai or /api/v4."""
+    url = (base_url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    if _VERSION_PATH_RE.search(url):
+        return url
+    return f"{url}/v1"
 
 
 def _call_openai(prompt, model, api_key, max_tokens, logger):
@@ -127,7 +133,7 @@ def _call_openai(prompt, model, api_key, max_tokens, logger):
         timeout=_TIMEOUT,
     )
     if resp.status_code != 200:
-        _log_http_error(logger, "openai", resp)
+        _log_http_error(logger, "openai", resp, api_key)
         return ""
     data = resp.json()
     return data["choices"][0]["message"]["content"] or ""
@@ -150,7 +156,7 @@ def _call_openai_compatible(prompt, base_url, model, api_key, max_tokens, logger
         timeout=_TIMEOUT,
     )
     if resp.status_code != 200:
-        _log_http_error(logger, "openai-compatible", resp)
+        _log_http_error(logger, "openai-compatible", resp, api_key)
         return ""
     data = resp.json()
     return data["choices"][0]["message"]["content"] or ""
@@ -174,7 +180,7 @@ def _call_anthropic(prompt, model, api_key, max_tokens, logger):
         timeout=_TIMEOUT,
     )
     if resp.status_code != 200:
-        _log_http_error(logger, "anthropic", resp)
+        _log_http_error(logger, "anthropic", resp, api_key)
         return ""
     data = resp.json()
     blocks = data.get("content", [])
@@ -189,8 +195,10 @@ def _call_gemini(prompt, model, api_key, max_tokens, logger):
     )
     resp = requests.post(
         url,
-        headers={"Content-Type": "application/json"},
-        params={"key": api_key},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
         json={
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
@@ -201,7 +209,7 @@ def _call_gemini(prompt, model, api_key, max_tokens, logger):
         timeout=_TIMEOUT,
     )
     if resp.status_code != 200:
-        _log_http_error(logger, "gemini", resp)
+        _log_http_error(logger, "gemini", resp, api_key)
         return ""
     data = resp.json()
     candidates = data.get("candidates") or [{}]
@@ -220,23 +228,28 @@ _DISPATCH = {
 def _extract_queries(text, count):
     """Parse a JSON array of strings out of the model's text answer.
 
-    Tolerates code fences and surrounding prose by locating the outermost
-    ``[...]`` span. Returns a de-duplicated, order-preserving list capped at
-    `count`.
+    Handles code fences and prose containing brackets (e.g. ``[en-US]``) by
+    trying JSONDecoder starting at each ``[`` until a list of strings parses.
     """
     if not text:
         return []
 
-    start = text.find("[")
-    end = text.rfind("]")
-    if start == -1 or end == -1 or end <= start:
-        return []
-
-    end += 1
-    try:
-        data = json.loads(text[start:end])
-    except (ValueError, TypeError):
-        return []
+    decoder = json.JSONDecoder()
+    data = None
+    pos = 0
+    while True:
+        start = text.find("[", pos)
+        if start == -1:
+            break
+        try:
+            candidate, _end = decoder.raw_decode(text, start)
+        except (ValueError, TypeError):
+            pos = start + 1
+            continue
+        if isinstance(candidate, list) and any(isinstance(x, str) for x in candidate):
+            data = candidate
+            break
+        pos = start + 1
 
     if not isinstance(data, list):
         return []
@@ -284,6 +297,7 @@ def generate_queries(
         count = int(count)
     except (TypeError, ValueError):
         return []
+    api_key = (api_key or "").strip()
     if count <= 0 or not api_key:
         return []
 
@@ -295,6 +309,17 @@ def generate_queries(
         return []
 
     model = (model or "").strip() or DEFAULT_MODELS[provider]
+    base_url = (base_url or "").strip()
+    if provider == "openai-compatible":
+        if not base_url:
+            if logger:
+                logger("[WARNING] LLM (openai-compatible): base URL is required.")
+            return []
+        if not model:
+            if logger:
+                logger("[WARNING] LLM (openai-compatible): model is required.")
+            return []
+
     prompt = _build_prompt(count, locale, interests, avoid)
 
     try:
@@ -304,11 +329,17 @@ def generate_queries(
             text = caller(prompt, model, api_key, _max_tokens(count), logger)
     except requests.RequestException as e:
         if logger:
-            logger(f"[WARNING] LLM ({provider}) network error: {e}")
+            logger(
+                f"[WARNING] LLM ({provider}) network error: "
+                f"{short_error(e, secrets=(api_key,))}"
+            )
         return []
     except (KeyError, IndexError, ValueError, TypeError, AttributeError) as e:
         if logger:
-            logger(f"[WARNING] LLM ({provider}) unexpected response: {e}")
+            logger(
+                f"[WARNING] LLM ({provider}) unexpected response: "
+                f"{short_error(e, secrets=(api_key,))}"
+            )
         return []
 
     queries = _extract_queries(text, count)
@@ -359,6 +390,14 @@ def _is_openai_chat_model(model_id):
     return not any(marker in mid for marker in _OPENAI_NON_CHAT_MARKERS)
 
 
+def _numeric_created(value):
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return float(value)
+    return 0
+
+
 def _list_openai(api_key):
     resp = requests.get(
         "https://api.openai.com/v1/models",
@@ -370,7 +409,7 @@ def _list_openai(api_key):
     for m in resp.json().get("data", []):
         mid = m.get("id") if isinstance(m, dict) else None
         if mid and _is_openai_chat_model(mid):
-            rows.append((m.get("created") or 0, mid))
+            rows.append((_numeric_created(m.get("created")), mid))
     # Newest first, then alphabetical for models sharing a timestamp.
     rows.sort(key=lambda r: (-r[0], r[1]))
     return [{"id": mid, "label": mid} for _, mid in rows]
@@ -395,7 +434,7 @@ def _list_openai_compatible(base_url, api_key):
     for m in resp.json().get("data", []):
         mid = m.get("id") if isinstance(m, dict) else None
         if mid and _is_openai_compatible_chat_model(mid):
-            rows.append((m.get("created") or 0, mid))
+            rows.append((_numeric_created(m.get("created")), mid))
 
     rows.sort(key=lambda r: (-r[0], r[1]))
     return [{"id": mid, "label": mid} for _, mid in rows]
@@ -441,11 +480,12 @@ def _list_gemini(api_key):
     rows = []
     page_token = None
     for _ in range(_MAX_LIST_PAGES):
-        params = {"key": api_key, "pageSize": 100}
+        params = {"pageSize": 100}
         if page_token:
             params["pageToken"] = page_token
         resp = requests.get(
             "https://generativelanguage.googleapis.com/v1beta/models",
+            headers={"x-goog-api-key": api_key},
             params=params,
             timeout=_LIST_TIMEOUT,
         )
@@ -507,7 +547,7 @@ def list_models(provider, api_key, base_url="", logger=None):
         else:
             models = lister(api_key)
     except _ListError as e:
-        reason = str(e)
+        reason = short_error(e, secrets=(api_key,))
         return {
             "ok": False,
             "models": [],
@@ -515,7 +555,10 @@ def list_models(provider, api_key, base_url="", logger=None):
         }
     except requests.RequestException as e:
         if logger:
-            logger(f"[WARNING] LLM ({provider}) model list: network error: {e}")
+            logger(
+                f"[WARNING] LLM ({provider}) model list: network error: "
+                f"{short_error(e, secrets=(api_key,))}"
+            )
         return {
             "ok": False,
             "models": [],
@@ -523,7 +566,10 @@ def list_models(provider, api_key, base_url="", logger=None):
         }
     except (KeyError, IndexError, ValueError, TypeError, AttributeError) as e:
         if logger:
-            logger(f"[WARNING] LLM ({provider}) model list: unexpected response: {e}")
+            logger(
+                f"[WARNING] LLM ({provider}) model list: unexpected response: "
+                f"{short_error(e, secrets=(api_key,))}"
+            )
         return {
             "ok": False,
             "models": [],

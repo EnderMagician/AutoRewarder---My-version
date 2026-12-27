@@ -54,6 +54,7 @@ class BatchEta:
         timed_accounts = timed_accounts or {}
         self._searches = {}
         self._fixed = {}
+        self._daily = {}
         self._gaps = {}
         self._timed = {}
         for plan in plans:
@@ -62,16 +63,21 @@ class BatchEta:
             fixed = phases * PHASE_OVERHEAD_SECONDS
             if phases == 2:
                 fixed += phase_gap_mean
-            if include_daily_tasks and plan.pc_count > 0:
-                fixed += DAILY_TASKS_SECONDS
+            daily_cost = (
+                DAILY_TASKS_SECONDS
+                if (include_daily_tasks and plan.pc_count > 0)
+                else 0.0
+            )
             self._gaps[account_id] = float(plan.gap_before)
             if account_id in timed_accounts:
                 self._timed[account_id] = float(timed_accounts[account_id])
                 self._searches[account_id] = 0
                 self._fixed[account_id] = 0.0
+                self._daily[account_id] = 0.0
             else:
                 self._searches[account_id] = plan.pc_count + plan.mobile_count
                 self._fixed[account_id] = fixed
+                self._daily[account_id] = daily_cost
 
         self._phase_gap_mean = phase_gap_mean
         self._current = None
@@ -108,6 +114,33 @@ class BatchEta:
         # (browser start, Daily tasks and the phase pause have their own costs).
         self._last_search = None
 
+    def finish_daily_tasks(self):
+        """Daily tasks for the current account have ended; remove their reserve."""
+        if self._current is None:
+            return
+        self._daily[self._current] = 0.0
+
+    def add_retry(
+        self,
+        account_id,
+        pc_count,
+        mobile_count,
+        include_daily=False,
+        gap_before=0.0,
+    ):
+        """Add remaining retry work for `account_id` into the batch estimate."""
+        pc = max(0, int(pc_count or 0))
+        mobile = max(0, int(mobile_count or 0))
+        phases = int(pc > 0) + int(mobile > 0)
+        fixed = phases * PHASE_OVERHEAD_SECONDS
+        if phases == 2:
+            fixed += self._phase_gap_mean
+        self._searches[account_id] = pc + mobile
+        self._fixed[account_id] = fixed
+        self._daily[account_id] = DAILY_TASKS_SECONDS if include_daily else 0.0
+        self._gaps[account_id] = max(0.0, float(gap_before or 0.0))
+        self._timed.pop(account_id, None)
+
     def search_done(self):
         """One search attempt of the current account has finished."""
         if self._current is None:
@@ -126,6 +159,7 @@ class BatchEta:
         """`account_id` is done; nothing of it is left."""
         self._searches[account_id] = 0
         self._fixed[account_id] = 0.0
+        self._daily[account_id] = 0.0
         self._timed.pop(account_id, None)
         self._gaps[account_id] = 0.0
         if self._current == account_id:
@@ -146,7 +180,11 @@ class BatchEta:
         """Estimated seconds until the whole batch is done."""
         now = self._clock()
         total = self.remaining_searches() * self.seconds_per_search()
-        total += sum(self._fixed.values()) + sum(self._gaps.values())
+        total += (
+            sum(self._fixed.values())
+            + sum(self._daily.values())
+            + sum(self._gaps.values())
+        )
         if self._wait_until is not None:
             total += max(0.0, self._wait_until - now)
         for account_id, seconds in self._timed.items():

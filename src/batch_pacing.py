@@ -53,6 +53,8 @@ def default_batch_pacing():
 
 
 def _bounded_float(value, default, upper):
+    if isinstance(value, bool):
+        return default
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -60,6 +62,14 @@ def _bounded_float(value, default, upper):
     if not math.isfinite(number) or number < 0 or number > upper:
         return default
     return number
+
+
+def _parse_bool(value, default):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return default
 
 
 def _bounded_range(raw, min_key, max_key, upper):
@@ -85,7 +95,7 @@ def normalize_batch_pacing(raw):
 
     for key in ("enabled", "shuffle_accounts", "randomize_phase_order"):
         if key in raw:
-            pacing[key] = bool(raw[key])
+            pacing[key] = _parse_bool(raw[key], DEFAULT_BATCH_PACING[key])
 
     pacing["account_gap_min"], pacing["account_gap_max"] = _bounded_range(
         raw, "account_gap_min", "account_gap_max", MAX_ACCOUNT_GAP_MINUTES
@@ -94,12 +104,24 @@ def normalize_batch_pacing(raw):
         raw, "phase_gap_min", "phase_gap_max", MAX_PHASE_GAP_SECONDS
     )
 
-    try:
-        variance = int(raw.get("count_variance", pacing["count_variance"]))
-    except (TypeError, ValueError):
+    raw_variance = raw.get("count_variance", pacing["count_variance"])
+    if isinstance(raw_variance, bool):
         variance = DEFAULT_BATCH_PACING["count_variance"]
-    if not 0 <= variance <= MAX_COUNT_VARIANCE_PERCENT:
-        variance = DEFAULT_BATCH_PACING["count_variance"]
+    else:
+        try:
+            variance_float = float(raw_variance)
+        except (TypeError, ValueError):
+            variance = DEFAULT_BATCH_PACING["count_variance"]
+        else:
+            if not math.isfinite(variance_float):
+                variance = DEFAULT_BATCH_PACING["count_variance"]
+            else:
+                variance = int(variance_float)
+                if (
+                    variance != variance_float
+                    or not 0 <= variance <= MAX_COUNT_VARIANCE_PERCENT
+                ):
+                    variance = DEFAULT_BATCH_PACING["count_variance"]
     pacing["count_variance"] = variance
 
     return pacing
@@ -119,10 +141,18 @@ def validate_batch_pacing(raw):
         if key not in DEFAULT_BATCH_PACING:
             continue
         if isinstance(DEFAULT_BATCH_PACING[key], bool):
+            if not isinstance(value, bool) and not (
+                isinstance(value, int) and value in (0, 1)
+            ):
+                return None
             continue
+        if isinstance(value, bool):
+            return None
         try:
             supplied = float(value)
         except (TypeError, ValueError):
+            return None
+        if not math.isfinite(supplied):
             return None
         if not math.isclose(supplied, float(normalized[key])):
             return None

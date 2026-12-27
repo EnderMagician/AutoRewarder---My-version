@@ -22,6 +22,8 @@ from ..config import (
     account_dir,
     account_meta_path,
 )
+from ..errors import short_error
+from ..json_store import read_json_detailed, write_json
 
 
 def _new_account_id():
@@ -56,24 +58,73 @@ class AccountManager:
 
     # ---- Index I/O ----------------------------------------------------
 
-    def _read_index(self):
-        """Load the accounts index list from disk."""
-        if not os.path.exists(ACCOUNTS_INDEX_PATH):
-            return []
+    def _rebuild_index_from_folders(self, raise_on_write_error=False, reason="damaged"):
+        """Rebuild accounts.json entries from existing folders under ACCOUNTS_DIR."""
+        rebuilt = []
         try:
-            with open(ACCOUNTS_INDEX_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data if isinstance(data, list) else []
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            entries = sorted(os.listdir(ACCOUNTS_DIR))
+        except OSError:
             return []
+        idx = 1
+        for name in entries:
+            full = os.path.join(ACCOUNTS_DIR, name)
+            if not os.path.isdir(full):
+                continue
+            rebuilt.append(
+                {
+                    "id": name,
+                    "label": f"Recovered account {idx}",
+                    "created_at": datetime.now().isoformat(timespec="seconds"),
+                }
+            )
+            idx += 1
+        if rebuilt:
+            try:
+                self._write_index(rebuilt)
+            except OSError:
+                if raise_on_write_error:
+                    raise
+            self._log(
+                f"[WARNING] accounts.json was {reason}. "
+                f"Recovered {len(rebuilt)} account(s) from disk."
+            )
+        return rebuilt
+
+    def _read_index(self, raise_on_rebuild_write_error=False):
+        """Load the accounts index list from disk.
+
+        Raises OSError if accounts.json exists but is locked so mutations
+        never drop accounts. Rebuilds from disk folders if missing or malformed.
+        """
+        data, status = read_json_detailed(
+            ACCOUNTS_INDEX_PATH,
+            [],
+            backup_on_corrupt=True,
+            preserve_existing_backup=True,
+        )
+        if status == "missing":
+            return self._rebuild_index_from_folders(
+                raise_on_write_error=raise_on_rebuild_write_error,
+                reason="missing",
+            )
+        if status == "unreadable":
+            raise OSError(
+                f"accounts.json is locked or unreadable: {ACCOUNTS_INDEX_PATH}"
+            )
+        if status == "corrupt" or not isinstance(data, list):
+            if status == "ok":
+                from ..json_store import _backup_corrupt_file
+
+                _backup_corrupt_file(ACCOUNTS_INDEX_PATH, preserve_existing_backup=True)
+            return self._rebuild_index_from_folders(
+                raise_on_write_error=raise_on_rebuild_write_error,
+                reason="damaged and backed up",
+            )
+        return data
 
     def _write_index(self, accounts):
-        """Persist the accounts index list to disk atomically."""
-        os.makedirs(APP_DIR, exist_ok=True)
-        tmp = ACCOUNTS_INDEX_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(accounts, f, indent=4)
-        os.replace(tmp, ACCOUNTS_INDEX_PATH)
+        """Persist the accounts index list to disk atomically with lock retries."""
+        write_json(ACCOUNTS_INDEX_PATH, accounts)
 
     # ---- Queries ------------------------------------------------------
 
@@ -86,11 +137,13 @@ class AccountManager:
             aid = acc.get("id")
             if not aid:
                 continue
+            setup_done, unreadable = self._read_setup_status(aid)
             result.append(
                 {
                     "id": aid,
                     "label": acc.get("label") or "Account",
-                    "first_setup_done": self._is_first_setup_done(aid),
+                    "first_setup_done": setup_done,
+                    "unreadable": unreadable,
                     "is_current": aid == current,
                     "created_at": acc.get("created_at"),
                 }
@@ -101,10 +154,12 @@ class AccountManager:
         """Return metadata for a specific account id, or None."""
         for acc in self._read_index():
             if acc.get("id") == account_id:
+                setup_done, unreadable = self._read_setup_status(account_id)
                 return {
                     "id": account_id,
                     "label": acc.get("label") or "Account",
-                    "first_setup_done": self._is_first_setup_done(account_id),
+                    "first_setup_done": setup_done,
+                    "unreadable": unreadable,
                     "is_current": account_id == self.current_id(),
                     "created_at": acc.get("created_at"),
                 }
@@ -123,19 +178,22 @@ class AccountManager:
         """Return True if the account id exists in the index."""
         return any(acc.get("id") == account_id for acc in self._read_index())
 
-    def _is_first_setup_done(self, account_id):
-        """
-        Check whether the account meta marks first setup done.
-        """
+    def _read_setup_status(self, account_id):
+        """Return (first_setup_done, unreadable) using the shared JSON reader."""
         meta_path = account_meta_path(account_id)
-        if not os.path.exists(meta_path):
-            return False
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return bool(isinstance(data, dict) and data.get("first_setup_done"))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-            return False
+        data, status = read_json_detailed(meta_path, None, backup_on_corrupt=False)
+        if status == "missing":
+            return False, False
+        if status == "unreadable":
+            return False, True
+        if status == "corrupt" or not isinstance(data, dict):
+            return False, True
+        return bool(data.get("first_setup_done")), False
+
+    def _is_first_setup_done(self, account_id):
+        """Check whether the account meta marks first setup done."""
+        done, _unreadable = self._read_setup_status(account_id)
+        return done
 
     # ---- Mutations ----------------------------------------------------
 
@@ -150,14 +208,16 @@ class AccountManager:
             dict: A dictionary containing the new account's ID and label.
         """
         label = (label or "").strip() or "Account"
+        # Read the index BEFORE creating the new directory so a missing/damaged
+        # index rebuild never picks up the brand-new folder and duplicates it (GR12).
+        accounts = self._read_index(raise_on_rebuild_write_error=True)
+        existing_ids = {acc.get("id") for acc in accounts}
         aid = _new_account_id()
         # Vanishingly unlikely collision, but defensive.
-        while self.exists(aid):
+        while aid in existing_ids:
             aid = _new_account_id()
 
         os.makedirs(account_dir(aid), exist_ok=True)
-
-        accounts = self._read_index()
         accounts.append(
             {
                 "id": aid,
@@ -193,7 +253,7 @@ class AccountManager:
         new_label = (new_label or "").strip()
         if not new_label:
             raise ValueError("Label must not be empty")
-        accounts = self._read_index()
+        accounts = self._read_index(raise_on_rebuild_write_error=True)
         found = False
         for acc in accounts:
             if acc.get("id") == account_id:
@@ -214,7 +274,11 @@ class AccountManager:
         if not self.exists(account_id):
             raise ValueError(f"Account not found: {account_id}")
 
-        accounts = [acc for acc in self._read_index() if acc.get("id") != account_id]
+        accounts = [
+            acc
+            for acc in self._read_index(raise_on_rebuild_write_error=True)
+            if acc.get("id") != account_id
+        ]
         self._write_index(accounts)
 
         target_dir = account_dir(account_id)
@@ -222,7 +286,9 @@ class AccountManager:
             try:
                 shutil.rmtree(target_dir)
             except OSError as e:
-                self._log(f"[WARNING] Could not fully remove {target_dir}: {e}")
+                self._log(
+                    f"[WARNING] Could not fully remove {target_dir}: {short_error(e)}"
+                )
 
         self._log(f"Deleted account {account_id}")
 
@@ -254,6 +320,9 @@ class AccountManager:
         )
 
         if not has_legacy:
+            # If account folders already exist on disk, rebuild instead of writing [].
+            if self._rebuild_index_from_folders(reason="missing"):
+                return None
             # Fresh install: create an empty index and stop.
             self._write_index([])
             return None
@@ -321,7 +390,7 @@ class AccountManager:
             return aid
 
         except OSError as e:
-            self._log(f"[ERROR] Legacy migration failed: {e}")
+            self._log(f"[ERROR] Legacy migration failed: {short_error(e)}")
             # Best-effort rollback: remove the partially-created account dir.
             try:
                 if os.path.exists(target):
