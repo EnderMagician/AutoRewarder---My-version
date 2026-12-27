@@ -1,482 +1,377 @@
+<div align="center">
+
+<img src="assets/icon.png" width="96" alt="AutoRewarder icon: a baby void dragon">
+
 # AutoRewarder
 
+**Microsoft Rewards on autopilot, for one account or a whole island of them.**
+
 ![Stars](https://img.shields.io/github/stars/EnderMagician/AutoRewarder---My-version?style=for-the-badge&label=STARS&color=e3b341)
-
 ![Downloads](https://img.shields.io/github/downloads/EnderMagician/AutoRewarder---My-version/total?style=for-the-badge&label=DOWNLOADS&color=3FB950)
+![Release](https://img.shields.io/github/v/release/EnderMagician/AutoRewarder---My-version?style=for-the-badge&label=RELEASE&color=a970ff)
 
-An advanced, set-and-forget automation tool for Microsoft Rewards (supporting both the legacy and new dashboards). AutoRewarder performs Bing searches for PC and mobile point collection using a massive dataset of realistic queries (with optional, bring-your-own-key AI generation), completes Daily Sets and More Activities, includes Bing Visual Search tasks, and uses mathematically driven, human-like input simulation (W3C Actions, Bezier curves, smart scrolling and realistic keyboard typos).
+[**Download**](https://github.com/EnderMagician/AutoRewarder---My-version/releases/latest) · [**User guide**](USER_GUIDE.md) · [What's new](#whats-new-in-46) · [Screenshots](#screenshots) · [Development](#development)
 
-Built with a robust Python/Selenium backend, it offers two modes of operation: a sleek HTML/CSS/JS frontend wrapped in a native window via pywebview, and a headless runner (CLI) for scheduled background runs and automation scripts. Packaged as a standalone application for Windows (installer and portable) and Linux, ensuring a seamless, cross-platform, plug-and-play experience.
+<img src="assets/screenshots/v4.6/batch_run.webp" width="520" alt="A Run all batch in the main window: a pillar fills as Sam's searches finish, then the dragon moves on to Robin">
 
-> **Ready to start? Check out the complete [USER GUIDE](USER_GUIDE.md)**
+</div>
 
----
+AutoRewarder is a desktop app that does the daily Microsoft Rewards routine in Microsoft Edge: Bing searches for PC and mobile, the Daily Set, More Activities and Visual Search. Start it by hand, run all your accounts in one go, or give each account its own schedule.
 
-## Table of Contents
+On the main window every account is a pillar. It fills up while the account runs, and its crystal turns green when the day's work is done.
 
-### Getting Started
-- [Installation](#installation)
-- [Quick Start (For Users)](#quick-start-for-users)
-- [Development Setup (For Developers)](#development-setup-for-developers)
+> [!IMPORTANT]
+> Automating a third-party service may break its terms of service, and your account could be restricted. You use AutoRewarder at your own risk. See the [disclaimer](#disclaimer).
 
-### Product Overview
-- [Screenshots & Demo](#screenshots--demo)
+## Contents
+
+- [What's new in 4.6](#whats-new-in-46)
+- [Install](#install)
+- [Quick start](#quick-start)
 - [Features](#features)
-- [Tech Stack](#tech-stack)
-- [System Requirements](#system-requirements)
-- [CLI Usage](#cli-usage)
-- [Build & Distribution](#build--distribution)
-
-### Reference
-- [Project Structure](#project-structure)
-- [Runtime Data](#runtime-data)
-- [Troubleshooting](#troubleshooting)
+- [Screenshots](#screenshots)
+- [Command line](#command-line)
+- [Where your data is stored](#where-your-data-is-stored)
+- [Development](#development)
 - [Roadmap](#roadmap)
+- [Help, credits and support](#help-credits-and-support)
 - [Disclaimer](#disclaimer)
-- [Contact](#contact)
-- [Support](#support)
 
 ---
 
-## Installation
+## What's new in 4.6
 
-**Windows (Installer):**
-Download `AutoRewarder-Setup-<version>.exe` from the [latest release](https://github.com/EnderMagician/AutoRewarder---My-version/releases/latest) and run it. The installer will verify all dependencies and install the app for you.
+**A new look: the Outer Islands.** Every window was redrawn as a pixel-art scene inspired by Minecraft's End, with floating islands, chorus plants, Eye of Ender switches and an animated baby void dragon.
 
-**Windows & Linux (Portable):**
-This fork's releases ship the Windows installer only. The portable archives below come from the [original project's releases](https://github.com/safarsin/AutoRewarder/releases/latest), which don't include this fork's changes; to run this fork's code on Linux, use the [source setup](#development-setup-for-developers).
-- **Windows**: `AutoRewarder-windows.zip` (includes the `config` folder for portable use)
-- **Linux**: `AutoRewarder-linux.tar.gz`
+**Runs that finish the job**
 
-- **On Windows:** Extract the archive to any folder and run the executable. All settings and profiles will be saved locally inside the included `config` folder.
-- **On Linux:** Extract the archive and run the executable. By default, settings and profiles are saved to the standard Linux directory (`~/.local/share/AutoRewarder`). If you prefer a portable setup, simply create a `config` folder next to the executable.
+| When this happens | AutoRewarder now does this |
+| :--- | :--- |
+| One account fails during **Run all** | Goes on with the other accounts, then retries the missing work once at the end |
+| Edge dies in the middle of the searches | Opens a new browser and continues with the remaining ones |
+| The internet drops | Waits up to five minutes, and resends a search that never reached Bing |
+| Your Windows PC is idle during a run | Keeps it from falling asleep (the screen may still turn off) |
+| You start the app while it is already open | Shows the running window, also from the tray, instead of opening a second one |
 
-> **Note:** Because the portable version is a single-file build, it may take a few seconds longer to start up compared to the installed version while it unpacks core components. Once open, it works at full speed.
+**Safer data.** Damaged settings files are backed up before they are replaced, quitting during First Setup cleans up after itself, and search history is kept for 90 days.
 
-**Manual Way (Source):**
-See the [Development Setup](#development-setup-for-developers) section.
+> [!TIP]
+> **Updating from an older version?** Close it completely first (tray icon → **Exit**). Your accounts and settings are kept. If you ever saved a Gemini API key, consider replacing it: older versions could write it to log files.
+
+Full list: [release notes](https://github.com/EnderMagician/AutoRewarder---My-version/releases/tag/v4.6.0).
 
 ---
 
-## Screenshots & Demo
+## Install
 
-| App Demo |
-| :---: |
-|<img src="assets/screenshots/app_demo_v4.4.gif">|
+| Platform | How |
+| :--- | :--- |
+| **Windows 10 or later** | Download `AutoRewarder-Setup-<version>.exe` from the [latest release](https://github.com/EnderMagician/AutoRewarder---My-version/releases/latest) and run it. Python is not needed. |
+| **Linux** | [Run from source](#run-from-source). |
 
-| Perform Searches | Visual Search |
-| :---: | :---: |
-| <img src="assets/screenshots/perform_searches_v4.4.gif"> | <img src="assets/screenshots/visual_search_demo_v4.2.gif"> |
-
-| Daily Sets (New Dashboard) & Claim action | Tab Switching |
-| :---: | :---: |
-| <img src="assets/screenshots/daily_sets_demo_v4.0.gif"> | <img src="assets/screenshots/tab_perform.gif"> |
+**You also need** Microsoft Edge, and on Windows .NET Framework 4.8 or higher (the installer checks for it). The app takes about 100 MB of disk space on Windows, and at least 1 GB of RAM is recommended.
 
 <details>
-  <summary><b>View Legacy Dashboard Demo (click to expand)</b></summary>
+<summary><b>Looking for a portable or ready-made Linux version?</b></summary>
 
-  <br>
+<br>
 
-  | Daily Sets (Legacy Dashboard) |
-  | :---: |
-  | <img src="assets/screenshots/daily_set.gif"> |
+This fork publishes the Windows installer only. The [original project](https://github.com/safarsin/AutoRewarder/releases/latest) offers `AutoRewarder-windows.zip` and `AutoRewarder-linux.tar.gz`, but **those don't include this fork's changes**.
+
+To get a portable version of this fork, [build it yourself](#build). Put a folder named `config` next to the executable and all data stays inside it.
 
 </details>
 
-> <sub>*Demo is sped up for viewing purposes. Actual execution includes randomized delays and pauses to mimic human behavior.*</sub>
-
-| Main Window | General Settings |
-| :---: | :---: |
-| <img src="assets/screenshots/main_window_v4.4.jpg"> | <img src="assets/screenshots/settings_general_v4.4.jpg"> |
-
-| Daily Tasks Settings | Search Terms Settings  |
-| :---: | :---: |
-| <img src="assets/screenshots/settings_daily_tasks_v4.5.jpg"> | <img src="assets/screenshots/settings_search_terms_v4.4.jpg"> |
-
-| Settings: Accounts | Account Management |
-| :---: | :---: |
-| <img src="assets/screenshots/settings_accounts_v4.4.jpg"> |<img src="assets/screenshots/account_management_v4.4.jpg"> |
-
-| Background Logs | Statistics Dashboard |
-| :---: | :---: |
-| <img src="assets/screenshots/background_logs_v4.4.jpg"> | <img src="assets/screenshots/stats_v4.0.jpg"> |
-
-> <sub>*These pictures show the look before the Outer Islands redesign.*</sub>
-
 ---
 
-## Tech Stack
+## Quick start
 
-| Layer | Technology |
-|-------|------------|
-| Backend | Python 3.12, [selenium](https://www.selenium.dev/), [pywebview](https://pywebview.flowrl.com/), [pystray](https://pypi.org/project/pystray/), [Pillow](https://github.com/python-pillow/Pillow), [nlpaug](https://github.com/makcedward/nlpaug/tree/master), [PySide6](https://doc.qt.io/qtforpython-6/index.html) *(Linux GUI)*, [PyGObject](https://pygobject.gnome.org/) *(Linux Tray)*|
-| Frontend | HTML, CSS, JavaScript |
-| Bridge | pywebview JS API (pywebview.api) |
-| Build | [PyInstaller](https://pyinstaller.org/), [Inno Setup](https://jrsoftware.org/isinfo.php) |
+1. **Add an account.** Open **Your accounts** (the people icon) and choose **Add account**.
+2. **Finish First Setup.** Edge opens with a separate profile for this account. Sign in to Microsoft there once.
+3. **Choose the counts.** Set the PC and Mobile searches on the main window.
+4. **Start.** **Start run** runs the selected account. **Run all** runs every account that is ready, using its saved schedule counts.
 
----
+To run without clicking anything, set a time for each account in **Settings → Schedules** and open the eye at **Settings → General → Background auto-run**.
 
-## System Requirements
+Closing the window sends the app to the tray. To quit, choose **Exit** from the tray icon.
 
-- **OS**: Windows 10 or later (installer or portable), or Linux (standalone executable build)
-- **Browser**: Microsoft Edge (driver managed by Selenium Manager)
-- **.NET Framework**: 4.8 or higher (automatically checked by installer) for Windows builds
-- **RAM**: Minimum 512 MB (1 GB recommended)
-- **Disk Space**: ~50 MB for Windows, ~300 MB for Linux (due to PySide6 dependencies)
+The [user guide](USER_GUIDE.md) explains every step and setting.
 
 ---
 
 ## Features
 
-**User Experience & Interface:**
-- Outer Islands dark iris + Minecraft The End visual overhaul across all windows (bundled Jersey 15 pixel font, animated baby void dragon, pillar progress per account with pagination for 8+ accounts, Chibi Eye-of-Ender switches with explicit on/off state)
-- Resilient batch runs (**Run all**): one account failure never stops the remaining accounts, with one automatic retry pass for missing searches/tasks and a plain-language summary
-- Safe scheduled runs: accounts scheduled at the same time wait in turn until the end of the day instead of colliding
-- Multi-account management (add, rename, delete, per-account profiles)
-- First Setup per account with a dedicated Edge profile
-- PC and Mobile query controls (0-130 / 0-99)
-- Optional hide-browser mode (headless UI toggle)
-- Close-to-tray behavior with a tray menu (reopen or exit)
-- Single window: starting the app again shows the one that is already running, also from the tray
-- Per-account scheduled runs (simple or advanced)
-- Background auto-run: starts each account at its scheduled time (Windows and Linux)
-- Live terminal-like logs with update notifications (GitHub Releases)
-- Run history per account (result, searches, points, and the reason when a run failed)
-- Statistics dashboard: real scraped points balance, per-run earnings, lifetime activity counters, and a multi-account recap
-- Safe recovery for corrupted settings/history files
-- Detailed analytics window (lifetime counters, real balances, per-day activity charts)
-- Compact stats UI (total points and last run earnings card on main window)
-- Background log viewer for scheduled and headless runs
-- Redesigned Chorus-plant Settings (6 tabbed sections: General, Daily tasks, Search pace, Run all, Search terms, Schedules) and floating-island Accounts overlay
-- Independent enable/disable controls for Daily Tasks and Visual Search, with a configurable Daily Set-first run order
-- AI search terms with your own key: choose the provider, model and language
-- Customizable delays between manual searches (min/max pause range)
+### Searches
 
-**Automation & Core Logic:**
-- OS-level daily autostart (launches headless runs at per-account scheduled times)
-- Configurable run pacing (advanced scheduling with run duration and queries per hour)
-- Background WebDriver warmup at startup for faster execution
-- Human-like search behavior (typing delays, random pauses, smooth scrolling)
-- Visual Search integration for Bing tasks in both daily-task and standard workflows
-- Hash-bypass architecture that generates a large pool of image variants to avoid file-hash checks
-- Drag-and-drop image uploads for Visual Search with fallback to input
-- Mobile emulation for Rewards credit (iPhone UA and touch)
-- Uses real-world queries from assets/queries.json (+10k unique entries from google-trends dataset)
-- AI-generated search queries in your language (bring-your-own-key LLM: Gemini, Anthropic, OpenAI, OpenAI-compatible)
-- Batched LLM query generation with in-memory reuse and recent-query filtering
-- Custom OpenAI-compatible endpoint support (bring-your-own base URL)
-- Randomized delays to reduce repetitive patterns
-- Optional tab switching between result categories (Images/Videos/News)
-- Natural mouse movement/clicking (W3C Actions/randomized Bezier trajectories)
-- Daily Set task collection (runs once per day, per account)
-- Separate browser profile per account
-- Localization detection (language, region)
-- Simulated human typos in search queries (via nlpaug)
-- Smart dashboard selection (automatic detection and switching between legacy and new versions at runtime)
+- PC searches (0–130) and mobile searches (0–99) per run, with mobile emulation for the mobile ones.
+- **Search interests:** each account searches like one person with a few hobbies. There are [10 profiles](USER_GUIDE.md#search-interests), or you can choose a random mix.
+- Over 10,000 built-in search terms, or terms [written by AI](USER_GUIDE.md#ai-generated-search-terms-llm) in your language with your own key (OpenAI, Anthropic, Gemini or any OpenAI-compatible service).
+- Typing with pauses and corrected typos, curved mouse movement, smooth scrolling and coffee breaks.
 
-**Developer & Code Quality:**
-- Advanced documentation (comprehensive docstrings and detailed guides)
-- Strict code formatting and static type checking (Black, Flake8, MyPy)
+### Daily tasks
+
+- Daily Set, More Activities, points claiming and Visual Search, on both the old and the new Rewards dashboard.
+- Turn each kind of task on or off, run the Daily Set first, or do **Daily tasks only** and skip the searches.
+
+### Many accounts
+
+- A separate Edge profile, schedule, history and statistics for each account.
+- **Run all** with [adjustable pacing](USER_GUIDE.md#run-all-accounts-pacing): pauses between accounts, shuffled order, a few extra searches and an estimate of the time left.
+- Accounts that are done for today are skipped. An account that still needs attention gets an amber crystal.
+
+### Schedules and background runs
+
+- A daily start time per account, at once or spread over several hours.
+- Accounts scheduled for the same time wait for each other.
+- Browser hidden or visible, close to tray, and a [command line](#command-line) for scripts.
+
+### See what happened
+
+- Live activity log with a countdown for longer pauses.
+- Points balance read from your account, points per day, and totals for all accounts.
+- Run history that gives the reason when a run fails, and a viewer for background logs.
 
 ---
 
-## Quick Start (For Users)
+## Screenshots
 
-Everything is bundled — no Python, no libraries, no manual setup required.
+<sub>The accounts and numbers in these pictures are made up.</sub>
 
-1. Download the build for your platform from the latest release:
-   - **Windows**: `AutoRewarder-Setup.exe` (installer) or `AutoRewarder-windows.zip` (portable)
-   - **Linux**: `AutoRewarder-linux.tar.gz` (standalone executable)
-2. Install and run the app
-3. Add your first account and complete setup
-4. Set PC/Mobile counts and start a run
+| Main window | Accounts |
+| :---: | :---: |
+| <img src="assets/screenshots/v4.6/main_idle.png" width="400" alt="Main window with five account pillars on a floating island"> | <img src="assets/screenshots/v4.6/accounts.png" width="400" alt="Accounts overlay, one floating island per account"> |
 
-> **Tip:** Closing the main window sends AutoRewarder to the system tray. Use the tray icon to reopen the window or choose **Exit** to fully close the app.
-
-For detailed guide, see [USER_GUIDE.md](USER_GUIDE.md)
-
----
-
-## Development Setup (For Developers)
-
-1. Clone the repository:
-    ```bash
-    git clone https://github.com/EnderMagician/AutoRewarder---My-version.git
-    cd AutoRewarder---My-version
-    ```
-2. Create a virtual environment:
-  - Windows:
-      ```bash
-      python -m venv .venv
-      .\.venv\Scripts\Activate.ps1
-      ```
-  - Linux:
-      ```bash
-      python3 -m venv .venv
-      source .venv/bin/activate
-      ```
-3. Install dependencies:
-    ```bash
-    pip install -r requirements.txt
-    ```
-4. Run the app:
-    ```bash
-    python AutoRewarder.py
-    ```
----
-
-## CLI Usage
-
-For users who prefer the terminal or want to integrate the bot into custom scripts, a headless runner is available. It is the same engine used by the **Background auto-run** setting. You can call `AutoRewarder.py --headless` or run `AutoRewarder_CLI.py` directly (arguments are the same).
-
-### Available CLI Arguments
-
-These arguments can be combined. Without `--account`, it runs every enabled schedule sequentially.
-
-| Argument | Type | Description | Default / Fallback |
-| :--- | :--- | :--- | :--- |
-| `--account` | String | Run only this account (by id or label). | Runs all enabled schedules. |
-| `--pc` | Integer | Override PC queries for this run (requires `--account`). | Uses the account schedule. |
-| `--mobile` | Integer | Override Mobile queries for this run (requires `--account`). | Uses the account schedule. |
-| `--force` | Flag | Run even if already triggered today. | Skips accounts already triggered today. |
-| `--daily-first` | Flag | Run the Daily Set and More Activities before PC searches for this invocation. | Uses the saved setting (off by default). |
-| `--visible` | Flag | Show the browser window during the CLI run. | Browser stays hidden. |
-
-> **Note:** CLI runs hide the browser by default. `--visible` shows it for that run only and does not change the saved **Browser visible** choice.
-
----
-
-### Example CLI commands:
-
-```bash
-# Run every enabled schedule (same as autostart)
-python AutoRewarder.py --headless
-
-# Run a single account once with overrides
-python AutoRewarder.py --headless --account "Main" --pc 30 --mobile 20
-
-# Force a re-run the same day
-python AutoRewarder.py --headless --account "Main" --pc 30 --force
-
-# Run the Daily Set first and show the browser for this run
-python AutoRewarder.py --headless --account "Main" --daily-first --visible
-```
-
----
-
-## Build & Distribution
-
-> [!NOTE]
-> Ensure you have installed the development dependencies, including PyInstaller (`pip install -r requirements-dev.txt`).
-
-### Windows
-
-**Build EXE (for installer creation):**
-```bash
-pyinstaller --noconfirm --clean AutoRewarder.spec
-```
-
-**Build Portable EXE (Standalone Onefile):**
-```bash
-pyinstaller --noconfirm --clean AutoRewarder_Portable.spec
-```
-
-**Create Windows Installer:**
-```bash
-"C:\Program Files (x86)\Inno Setup 6\iscc.exe" AutoRewarder.iss
-```
-Or use the Inno Setup IDE to open `AutoRewarder.iss` and compile it.
-Output: `dist/AutoRewarder-Setup.exe` (Installer) and `dist/AutoRewarder.exe` (Portable)
-
-### Linux
-
-**Build Standalone Executable (onedirectory):**
-```bash
-pyinstaller --noconfirm --clean AutoRewarder.spec
-```
-Output: `dist/AutoRewarder/` (directory with executable)
-
-**Build Standalone Executable (onefile):**
-```bash
-pyinstaller --noconfirm --clean AutoRewarder_Portable.spec
-```
-Output: `dist/AutoRewarder` (single executable file)
-
-> [!WARNING]
-> `onedirectory` and `onefile` builds output to the same `dist/AutoRewarder` path. Since Linux binaries have no extension, running both with `--noconfirm` will overwrite the previous artifact. Clean the `dist/` folder between builds.
-
----
-
-## Project Structure
-
-```text
-AutoRewarder/
-├── gui/
-│   ├── index.html             # Main window UI (Outer Islands scene)
-│   ├── history.html           # History view UI
-│   ├── history.css            # History view styling
-│   ├── dashboard.html         # Statistics dashboard UI
-│   ├── dashboard.css          # Statistics dashboard styling
-│   ├── background_logs.html   # Background logs viewer UI
-│   ├── background_logs.css    # Background logs viewer styling
-│   ├── tokens.css             # Shared T3 Iris Dark + End design tokens
-│   ├── scene.js               # Pixel-art canvas scene, dragon & eye sprites
-│   ├── script.js              # Frontend logic and bridge calls
-│   ├── settings.js            # Accounts overlay logic and bridge calls
-│   ├── styles.css             # Main window, Settings & Accounts styling
-│   ├── normalize.css          # CSS reset
-│   └── assets/fonts/          # Bundled Jersey 15 font + OFL licence
-├── assets/
-│   ├── icon.ico               # App icon (for Windows)
-│   ├── icon.png               # App icon (for Linux)
-│   ├── queries.json           # Search query dataset
-│   ├── visual_search_assets/  # Visual search assets
-│   └── screenshots/           # Screenshots and GIFs for documentation
-├── src/
-│   ├── __init__.py            # Python package initialization
-│   ├── api.py                 # Centralizes all main operations (bridge API exposed to JS)
-│   ├── config.py              # Configuration constants/platform and file paths
-│   ├── utils.py               # Utility functions (human typing, update checks)
-│   ├── accounts/              # Multi-account management
-│   │   ├── manager.py         # Account CRUD + current account selection
-│   │   ├── meta.py            # Per-account metadata (first_setup_done, schedule)
-│   │   └── settings.py        # App-wide settings (hide_browser, autostart)
-│   ├── emulator/              # Selenium browser + human-like input
-│   │   ├── driver.py          # Edge WebDriver setup
-│   │   ├── human.py           # Human-like mouse / touch / scrolling
-│   │   └── edge_policy.py     # Windows-only Edge auto-signin opt-out
-│   ├── search/                # Bing query execution + history
-│   │   ├── engine.py          # Search loop with human-like delays/Visual Search
-│   │   ├── history.py         # Per-account search history JSON
-│   │   ├── llm.py             # LLM-based query generation
-│   │   └── locale.py          # Localization detection (language, region)
-│   ├── dailytasks/            # Rewards daily-set + more-activities automation
-│   │   ├── runner.py          # DailySet orchestrator + status persistence
-│   │   ├── new_dashboard.py   # The New Dashboard support
-│   │   ├── card.py            # RewardsCard: DOM checks + click + tab dance
-│   │   └── card_js.py         # JS heuristics + CardStatus enum
-│   └── stats/                 # Per-account statistics
-│       └── manager.py         # StatsManager + points-balance scraper
-├── AutoRewarder.py            # Python backend and webview window
-├── AutoRewarder_CLI.py        # Headless runner (multi-account aware)
-├── AutoRewarder.spec          # PyInstaller build spec
-├── AutoRewarder_Portable.spec # Portable PyInstaller build spec
-├── AutoRewarder.iss           # Inno Setup installer script
-├── update_badges.py           # README badge data updater
-├── .flake8                    # Flake8 linting configuration
-├── .pre-commit-config.yaml    # Pre-commit hooks configuration
-├── mypy.ini                   # MyPy static type checking configuration
-├── requirements.txt           # Production dependencies
-├── requirements-dev.txt       # Development & testing dependencies
-├── CODE_OF_CONDUCT.md         # Community guidelines
-├── CONTRIBUTING.md            # Contribution guidelines
-├── LICENSE                    # MIT License
-├── USER_GUIDE.md              # End-user documentation
-└── README.md                  # Project overview and developer setup
-```
-
----
-
-## Runtime Data
-
-The application stores its runtime files (profiles, history, logs, and settings) in a dedicated folder separate from your main browser.
-
-If a `config` folder exists in the same directory as the executable, all data is stored inside it. Otherwise, it is stored in in the following directories:
-
-**On Windows:**
-```text
-%USERPROFILE%\AppData\Local\AutoRewarder
-```
-
-**On Linux:**
-```text
-~/.local/share/AutoRewarder
-```
-
-Created files and folders:
-```text
-settings.json      # Global settings (hide_browser, current_account_id, autoStartUp etc.)
-accounts.json      # Account index
-accounts/
-	<account_id>/
-		EdgeProfile/   # Separate Edge profile for WebDriver
-		history.json   # Searches of the last 90 days (date, time, query, status)
-		status.json    # Daily Set/Visual Search completion status (per-day)
-		stats.json     # Statistics: scraped points balance + activity counters
-		meta.json      # Per-account metadata (first_setup_done, schedule)
-background_log.txt # Logs from the background runner (for debugging)
-```
-
----
-
-## Troubleshooting
-
-For common issues and solutions, see the [Troubleshooting](USER_GUIDE.md#troubleshooting) section in the USER GUIDE.
-
----
-
-## Roadmap
-
-- [ ] Human typos simulation for different keyboard/language layouts (AZERTY, QWERTZ, etc.)
-- [ ] Human-like typing with random spaces/backspaces
-- [ ] Explore on Bing support
-- [ ] Region-specific search query datasets (US, UK, CA, AU, IN, etc.)
-- [ ] Keyboard shortcuts
-- [ ] Per-account proxy support
+| Statistics | Run history |
+| :---: | :---: |
+| <img src="assets/screenshots/v4.6/statistics.png" width="400" alt="Statistics window with balance, lifetime activity and points per day"> | <img src="assets/screenshots/v4.6/history.png" width="400" alt="Run history with completed runs and one that needs attention"> |
 
 <details>
-<summary><b>Completed features (Click to expand)</b></summary>
+<summary><b>Settings and background logs</b></summary>
 
-- [x] Windows installer with dependency checking (Inno Setup)
-- [x] Action Chains Selenium/W3C Actions for more natural mouse movement and clicks
-- [x] Daily Set collector
-- [x] Refactor: split monolith to src modules
-- [x] Update checks (GitHub Releases API)
-- [x] Better randomized scrolling (unique speed/length per session)
-- [x] Advanced "coffee" breaks during long sessions
-- [x] Navigation flow: sometimes switch result tabs (Images/Videos/News)
-- [x] Script-only version (CLI tool without GUI)
-- [x] Automatic start-up
-- [x] Query pacing over a specified duration (rate-based scheduling)
-- [x] Multi-account support (manage multiple Rewards accounts)
-- [x] Mobile support
-- [x] Per-Account Scheduling
-- [x] Brand New UI
-- [x] System tray (close-to-tray)
-- [x] Hide browser mode (headless UI)
-- [x] Statistics dashboard (points tracking, session summaries)
-- [x] Daily "Claim" actions
-- [x] The New Dashboard Support
-- [x] Independent enable/disable toggles for Daily Tasks and Visual Search
-- [x] AI-generated search queries in your language (bring-your-own-key LLM)
-- [x] Simulated human typos in search queries (via nlpaug)
-- [x] Visual search integration
-- [x] View background logs directly in the UI
-- [x] Custom OpenAI compatible endpoints
-- [x] Standalone Linux build (PySide6 GUI + PyGObject tray)
+<br>
+
+| General | Daily tasks |
+| :---: | :---: |
+| <img src="assets/screenshots/v4.6/settings_general.png" width="400" alt="General settings"> | <img src="assets/screenshots/v4.6/settings_daily_tasks.png" width="400" alt="Daily tasks settings"> |
+
+| Run all | Search terms |
+| :---: | :---: |
+| <img src="assets/screenshots/v4.6/settings_run_all.png" width="400" alt="Run all pacing settings"> | <img src="assets/screenshots/v4.6/settings_search_terms.png" width="400" alt="AI search terms settings"> |
+
+| Schedules | Background logs |
+| :---: | :---: |
+| <img src="assets/screenshots/v4.6/settings_schedules.png" width="400" alt="Schedule settings per account"> | <img src="assets/screenshots/v4.6/background_logs.png" width="400" alt="Background logs window"> |
+
+</details>
+
+<details>
+<summary><b>Watch it work in Edge</b> (large GIFs, about 40 MB)</summary>
+
+<br>
+
+| Searches | Visual Search |
+| :---: | :---: |
+| <img src="assets/screenshots/perform_searches_v4.4.gif" alt="Searches being typed into Bing"> | <img src="assets/screenshots/visual_search_demo_v4.2.gif" alt="An image being uploaded to Bing Visual Search"> |
+
+| Daily Set and claiming points | Switching result tabs |
+| :---: | :---: |
+| <img src="assets/screenshots/daily_sets_demo_v4.0.gif" alt="Daily Set cards being completed on the new dashboard"> | <img src="assets/screenshots/tab_perform.gif" alt="Switching between Bing result tabs"> |
+
+<sub>Recorded with earlier versions and sped up. Real runs include random waits.</sub>
 
 </details>
 
 ---
 
-## Disclaimer
+## Command line
 
-Using automation against third-party services may violate their Terms of Service.
-You are responsible for your own usage.
+The command line uses the same engine as **Background auto-run**. The commands below run from source; `AutoRewarder_CLI.py` takes the same options without `--headless`.
+
+```bash
+# Run every enabled schedule that hasn't run today
+python AutoRewarder.py --headless
+
+# Run one account with its own counts
+python AutoRewarder.py --headless --account "Main" --pc 30 --mobile 20
+
+# Run it again on the same day
+python AutoRewarder.py --headless --account "Main" --force
+
+# Do the Daily Set first and show the browser
+python AutoRewarder.py --headless --account "Main" --daily-first --visible
+```
+
+| Option | What it does | Without it |
+| :--- | :--- | :--- |
+| `--account` | Runs only this account (name or id) | Runs all enabled schedules, one after another |
+| `--pc` | Number of PC searches (needs `--account`) | Uses the account's schedule |
+| `--mobile` | Number of mobile searches (needs `--account`) | Uses the account's schedule |
+| `--force` | Runs even if the account already ran today | Skips accounts that already ran today |
+| `--daily-first` | Does the Daily Set and More Activities before the PC searches | Uses your saved setting (off by default) |
+| `--visible` | Shows the browser for this run only | Keeps the browser hidden |
 
 ---
 
-## Contact
+## Where your data is stored
 
-This is a fork of [safarsin/AutoRewarder](https://github.com/safarsin/AutoRewarder). Its Issues and Discussions are turned off, so use the original project's:
+Everything stays on your computer, apart from your normal Edge profile:
 
-- **[Issues](https://github.com/safarsin/AutoRewarder/issues)** — for bug reports, feature requests, and errors.
-- **[Discussions](https://github.com/safarsin/AutoRewarder/discussions)** — for questions, ideas, and general help.
+| | Folder |
+| :--- | :--- |
+| **Windows** | `%LOCALAPPDATA%\AutoRewarder` |
+| **Linux** | `~/.local/share/AutoRewarder` |
+| **Portable** | The `config` folder next to the executable, if there is one |
+
+<details>
+<summary><b>What is inside</b></summary>
+
+```text
+settings.json          # App settings, including your AI key if you set one (plain text)
+accounts.json          # List of accounts
+accounts/
+└── <account_id>/
+    ├── EdgeProfile/   # Edge profile with this account's sign-in
+    ├── history.json   # Searches of the last 90 days
+    ├── status.json    # What has been done today
+    ├── stats.json     # Points balance and activity counters
+    └── meta.json      # Setup state and schedule
+background_log.txt     # Log of background runs
+```
+
+</details>
+
+> [!WARNING]
+> `EdgeProfile` holds a signed-in session and `settings.json` may hold an API key. Don't share this folder.
 
 ---
 
-## Support
+## Development
 
-If you found this project helpful and would like to support it, you can buy me a coffee here:
+**Built with** Python 3.12, [Selenium](https://www.selenium.dev/), [pywebview](https://pywebview.flowrl.com/), [pystray](https://pypi.org/project/pystray/), [Pillow](https://github.com/python-pillow/Pillow) and [nlpaug](https://github.com/makcedward/nlpaug). The interface is plain HTML, CSS and JavaScript, with the scene drawn on a canvas. Linux also uses [PySide6](https://doc.qt.io/qtforpython-6/index.html) and [PyGObject](https://pygobject.gnome.org/).
+
+### Run from source
+
+```bash
+git clone https://github.com/EnderMagician/AutoRewarder---My-version.git
+cd AutoRewarder---My-version
+```
+
+```powershell
+# Windows
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+```bash
+# Linux
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+```bash
+pip install -r requirements.txt
+python AutoRewarder.py
+```
+
+### Test
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+black --check .
+flake8
+mypy .
+```
+
+More than 400 tests cover the engine and the interface. The interface tests open the real pages in a hidden Edge with made-up data; no test signs in or contacts Microsoft. See [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+
+### Build
+
+| Result | Command | Output |
+| :--- | :--- | :--- |
+| App folder | `pyinstaller --noconfirm --clean AutoRewarder.spec` | `dist/AutoRewarder/` |
+| Portable, one file | `pyinstaller --noconfirm --clean AutoRewarder_Portable.spec` | `dist/AutoRewarder.exe` (Linux: `dist/AutoRewarder`) |
+| Windows installer | `& "C:\Program Files (x86)\Inno Setup 6\iscc.exe" AutoRewarder.iss` (PowerShell, after the app folder) | `dist/AutoRewarder-Setup-v<version>.exe` |
+
+> [!WARNING]
+> On Linux the first two builds use the same path, `dist/AutoRewarder`. Empty `dist/` between them.
+
+Pushing a `v*` tag builds the installer and publishes the release on GitHub.
+
+<details>
+<summary><b>Project structure</b></summary>
+
+```text
+├── AutoRewarder.py            # Desktop app: window, tray, single instance
+├── AutoRewarder_CLI.py        # Headless runner
+├── src/
+│   ├── api.py                 # Bridge between the interface and the engine
+│   ├── config.py              # Paths, version and platform constants
+│   ├── batch_pacing.py        # Order, pauses and extra searches for Run all
+│   ├── batch_eta.py           # Time-left estimate
+│   ├── run_coordinator.py     # Lets only one run work at a time
+│   ├── single_instance.py     # Shows the running window on a second start
+│   ├── keep_awake.py          # Keeps Windows awake during a run
+│   ├── json_store.py          # Safe reading and writing of data files
+│   ├── errors.py              # Short, readable error messages
+│   ├── utils.py               # Typing helpers and update check
+│   ├── accounts/              # Accounts, their details and app settings
+│   ├── emulator/              # Edge driver and human-like input
+│   ├── search/                # Search loop, history, AI terms, interests, language
+│   ├── dailytasks/            # Daily Set and More Activities, both dashboards
+│   └── stats/                 # Points balance and counters
+├── gui/
+│   ├── index.html             # Main window, Settings and Accounts
+│   ├── dashboard.html         # Statistics
+│   ├── history.html           # Run history
+│   ├── background_logs.html   # Background logs
+│   ├── scene.js               # Pixel-art scene, dragon and eyes
+│   ├── script.js              # Main window logic
+│   ├── settings.js            # Accounts overlay logic
+│   ├── control-state.js       # State of switches and buttons
+│   ├── tokens.css             # Shared colours and type
+│   └── assets/fonts/          # Jersey 15 pixel font and its licence
+├── assets/                    # Icons, search terms, interests, images
+├── tests/                     # Engine tests, and interface tests in tests/gui/
+├── .github/workflows/         # Lint and release jobs
+├── AutoRewarder.spec          # PyInstaller build
+├── AutoRewarder_Portable.spec # PyInstaller one-file build
+└── AutoRewarder.iss           # Inno Setup installer
+```
+
+</details>
+
+---
+
+## Roadmap
+
+- [ ] Typos that match other keyboard layouts (AZERTY, QWERTZ and more)
+- [ ] Explore on Bing
+- [ ] Search terms per region (US, UK, CA, AU, IN and more)
+- [ ] Keyboard shortcuts
+- [ ] A proxy per account
+
+---
+
+## Help, credits and support
+
+Start with [Troubleshooting](USER_GUIDE.md#troubleshooting) and the [FAQ](USER_GUIDE.md#faq) in the user guide.
+
+This is a fork of [**safarsin/AutoRewarder**](https://github.com/safarsin/AutoRewarder), the original project. Issues and Discussions are turned off here, so use the original project's, and mention that you run this fork:
+
+- [Issues](https://github.com/safarsin/AutoRewarder/issues) for bugs and feature requests
+- [Discussions](https://github.com/safarsin/AutoRewarder/discussions) for questions and ideas
+
+If AutoRewarder is useful to you, you can buy its original author a coffee:
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_A_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/safarsin)
+
+Released under the [MIT License](LICENSE). The Jersey 15 font is under the [SIL Open Font License](gui/assets/fonts/OFL.txt).
+
+---
+
+## Disclaimer
+
+Using automation with third-party services may violate their terms of service. You are responsible for how you use AutoRewarder.
+
+This is an unofficial project. It is not affiliated with or endorsed by Microsoft or Mojang. Microsoft Rewards, Bing, Edge and Minecraft are trademarks of the Microsoft group of companies.

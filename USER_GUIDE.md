@@ -3,7 +3,7 @@
 Welcome! This guide will help you get started with AutoRewarder and explain all its features. No programming knowledge required.
 
 > [!NOTE]
-> **For screenshots and demo, see the [Screenshots & Demo](README.md#screenshots--demo) section in the README.**
+> **For screenshots and demo, see the [Screenshots](README.md#screenshots) section in the README.**
 
 ---
 
@@ -52,7 +52,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 
 AutoRewarder is available for Windows (installer and portable) and Linux.
 
-For download links and installation instructions, please refer to the [Installation](README.md#installation) section in the README.
+For download links and installation instructions, please refer to the [Install](README.md#install) section in the README.
 
 ---
 
@@ -442,7 +442,7 @@ To keep your accounts safe and avoid detection, we highly recommend following on
 
 AutoRewarder stores your settings, search history, logs, and account profiles in a dedicated data folder. Depending on your OS and whether you use a portable version, these files are located in different directories.
 
-If you need to access these files directly (e.g., for backup or troubleshooting), see the [Runtime Data](README.md#runtime-data) section in the README for paths and directory structures.
+If you need to access these files directly (e.g., for backup or troubleshooting), see the [Where your data is stored](README.md#where-your-data-is-stored) section in the README for paths and directory structures.
 
 ---
 
