@@ -12,7 +12,7 @@
 
 [**Download**](https://github.com/EnderMagician/MinecrosoftRewards/releases/latest) · [**User guide**](USER_GUIDE.md) · [What's new](#whats-new-in-46) · [Screenshots](#screenshots) · [Development](#development)
 
-<img src="assets/screenshots/v4.6/batch_run.webp" width="520" alt="A Run all batch in the main window: a pillar fills as Sam's searches finish, then the dragon moves on to Robin">
+<img src="assets/screenshots/v4.8/batch_run.webp" width="520" alt="A Run all batch in the main window: a pillar fills as Sam's searches finish, then the dragon moves on to Robin">
 
 </div>
 
@@ -139,11 +139,11 @@ The [user guide](USER_GUIDE.md) explains every step and setting.
 
 | Main window | Accounts |
 | :---: | :---: |
-| <img src="assets/screenshots/v4.6/main_idle.png" width="400" alt="Main window with five account pillars on a floating island"> | <img src="assets/screenshots/v4.6/accounts.png" width="400" alt="Accounts overlay, one floating island per account"> |
+| <img src="assets/screenshots/v4.8/main_idle.png" width="400" alt="Main window with five account pillars on a floating island"> | <img src="assets/screenshots/v4.8/accounts.png" width="400" alt="Accounts overlay, one floating island per account"> |
 
 | Statistics | Run history |
 | :---: | :---: |
-| <img src="assets/screenshots/v4.6/statistics.png" width="400" alt="Statistics window with balance, lifetime activity and points per day"> | <img src="assets/screenshots/v4.6/history.png" width="400" alt="Run history with completed runs and one that needs attention"> |
+| <img src="assets/screenshots/v4.8/statistics.png" width="400" alt="Statistics window with balance, lifetime activity and points per day"> | <img src="assets/screenshots/v4.8/history.png" width="400" alt="Run history with completed runs and one that needs attention"> |
 
 <details>
 <summary><b>Settings and background logs</b></summary>
@@ -152,15 +152,15 @@ The [user guide](USER_GUIDE.md) explains every step and setting.
 
 | General | Daily tasks |
 | :---: | :---: |
-| <img src="assets/screenshots/v4.6/settings_general.png" width="400" alt="General settings"> | <img src="assets/screenshots/v4.6/settings_daily_tasks.png" width="400" alt="Daily tasks settings"> |
+| <img src="assets/screenshots/v4.8/settings_general.png" width="400" alt="General settings"> | <img src="assets/screenshots/v4.8/settings_daily_tasks.png" width="400" alt="Daily tasks settings"> |
 
 | Run all | Search terms |
 | :---: | :---: |
-| <img src="assets/screenshots/v4.6/settings_run_all.png" width="400" alt="Run all pacing settings"> | <img src="assets/screenshots/v4.6/settings_search_terms.png" width="400" alt="AI search terms settings"> |
+| <img src="assets/screenshots/v4.8/settings_run_all.png" width="400" alt="Run all pacing settings"> | <img src="assets/screenshots/v4.8/settings_search_terms.png" width="400" alt="AI search terms settings"> |
 
 | Schedules | Background logs |
 | :---: | :---: |
-| <img src="assets/screenshots/v4.6/settings_schedules.png" width="400" alt="Schedule settings per account"> | <img src="assets/screenshots/v4.6/background_logs.png" width="400" alt="Background logs window"> |
+| <img src="assets/screenshots/v4.8/settings_schedules.png" width="400" alt="Schedule settings per account"> | <img src="assets/screenshots/v4.8/background_logs.png" width="400" alt="Background logs window"> |
 
 </details>
 
