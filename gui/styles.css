@@ -30,6 +30,11 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   container-type: inline-size;
+  user-select: none;
+}
+
+.scene-win.hot {
+  cursor: pointer;
 }
 
 #scene_canvas {
@@ -154,20 +159,23 @@ body {
   z-index: 2;
 }
 
+/* Click target covers only the End Crystal (20x24 scene units); label hangs below with pointer-events: none. */
 .ac-pillar {
   position: absolute;
-  top: 18.75%;
-  height: 24%;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 50%;
   pointer-events: auto;
-  padding-bottom: 0.6%;
+}
+
+.ac-pillar:hover:not(:disabled) {
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.44), rgba(255, 255, 255, 0));
 }
 
 .ac-pillar span {
+  position: absolute;
   display: block;
-  width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -175,6 +183,7 @@ body {
   color: #24183f;
   padding: 0 2px 3px;
   text-align: center;
+  pointer-events: none;
 }
 
 .ac-pillar:disabled {

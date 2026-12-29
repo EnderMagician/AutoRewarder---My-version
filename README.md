@@ -18,7 +18,7 @@
 
 AutoRewarder is a desktop app that does the daily Microsoft Rewards routine in Microsoft Edge: Bing searches for PC and mobile, the Daily Set, More Activities and Visual Search. Start it by hand, run all your accounts in one go, or give each account its own schedule.
 
-On the main window every account is a pillar. It fills up while the account runs, and its crystal turns green when the day's work is done.
+On the main window every account is a pillar: click its crystal to switch accounts, watch it fill up while running (a healing beam links the crystal to the baby void dragon), and click the dragon or visiting Endermen to play with them.
 
 > [!IMPORTANT]
 > Automating a third-party service may break its terms of service, and your account could be restricted. You use AutoRewarder at your own risk. See the [disclaimer](#disclaimer).
@@ -325,7 +325,9 @@ Pushing a `v*` tag builds the installer and publishes the release on GitHub.
 │   ├── dashboard.html         # Statistics
 │   ├── history.html           # Run history
 │   ├── background_logs.html   # Background logs
-│   ├── scene.js               # Pixel-art scene, dragon and eyes
+│   ├── scene.js               # Pixel-art scene, sprites and eyes
+│   ├── mascot.js              # Baby void dragon behaviour, beams and reactions
+│   ├── enderman.js            # Visiting Endermen, spots and particles
 │   ├── script.js              # Main window logic
 │   ├── settings.js            # Accounts overlay logic
 │   ├── control-state.js       # State of switches and buttons

@@ -269,6 +269,74 @@ def find_r5_undefined_js_classes(css_text: str, js_text: str) -> Set[str]:
     return js_classes - css_classes
 
 
+_MR1_FORBIDDEN_NAMES = (
+    "addEventListener",
+    "dispatchEvent",
+    "setTimeout",
+    "setInterval",
+    "requestAnimationFrame",
+    "queueMicrotask",
+    "MutationObserver",
+    "ResizeObserver",
+    "Worker",
+    "SharedWorker",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "EventSource",
+    "sendBeacon",
+    "history",
+    "location",
+)
+
+_MR1_EVENT_PROP_RE = re.compile(
+    r"\.\s*on(?:"
+    r"click|dblclick|mouse\w*|pointer\w*|key\w*|touch\w*|focus\w*|blur|"
+    r"change|input|submit|load|error|resize|scroll|wheel|contextmenu|"
+    r"animation\w*|transition\w*|drag\w*|drop|copy|cut|paste|message|"
+    r"beforeunload|unload|visibilitychange"
+    r")\s*=(?!=)",
+    re.I,
+)
+
+_MR1_CANVAS_CREATE_RE = re.compile(
+    r"""\bdocument\.createElement\(\s*['"]canvas['"]\s*\)"""
+)
+
+_MR1_STRIP_COMMENTS_RE = re.compile(
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/""",
+    re.S,
+)
+
+
+def _strip_js_comments(js_text: str) -> str:
+    return _MR1_STRIP_COMMENTS_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else " ", js_text
+    )
+
+
+def find_mr1_violations(js_text: str) -> List[str]:
+    """Return descriptions of MR1 violations (events, timers, storage, network, DOM)."""
+    code = _strip_js_comments(js_text)
+    violations: List[str] = []
+    for name in _MR1_FORBIDDEN_NAMES:
+        if re.search(rf"\b{name}\b", code):
+            violations.append(f"forbidden API: {name}")
+    for m in _MR1_EVENT_PROP_RE.finditer(code):
+        violations.append(f"event handler assignment: {m.group(0).strip()}")
+    if re.search(r"\bwindow\.open\b", code):
+        violations.append("forbidden API: window.open")
+    code_no_canvas = _MR1_CANVAS_CREATE_RE.sub("", code)
+    if re.search(r"\bdocument\b", code_no_canvas):
+        violations.append(
+            "forbidden DOM access: document (only document.createElement('canvas') is allowed)"
+        )
+    return violations
+
+
 def _load_gui_texts() -> Dict[str, str]:
     out: Dict[str, str] = {}
     for path in sorted(GUI_DIR.rglob("*")):
@@ -280,6 +348,67 @@ def _load_gui_texts() -> Dict[str, str]:
 
 
 class ConventionTests(unittest.TestCase):
+    def test_ac1_mr1_detector_catches_bad_and_accepts_good(self):
+        bad_samples = [
+            "el.addEventListener('click', fn);",
+            "el.dispatchEvent(new Event('click'));",
+            "setTimeout(fn, 10);",
+            "setInterval(fn, 10);",
+            "requestAnimationFrame(fn);",
+            "queueMicrotask(fn);",
+            "new MutationObserver(fn);",
+            "new ResizeObserver(fn);",
+            "new Worker('w.js');",
+            "new SharedWorker('w.js');",
+            "localStorage.getItem('k');",
+            "sessionStorage.setItem('k', 'v');",
+            "indexedDB.open('db');",
+            "fetch('/x');",
+            "new XMLHttpRequest();",
+            "new WebSocket('ws://x');",
+            "new EventSource('/s');",
+            "navigator.sendBeacon('/b', 'x');",
+            "history.pushState({}, '', '/');",
+            "location.href = 'https://example.com';",
+            "window.open('https://example.com');",
+            "x.onclick = fn;",
+            "window.onmessage = fn;",
+            "const t = document.title;",
+            "document.createElement('div');",
+        ]
+        for sample in bad_samples:
+            with self.subTest(bad=sample):
+                self.assertTrue(
+                    find_mr1_violations(sample),
+                    f"Expected MR1 violation for: {sample}",
+                )
+
+        good_samples = [
+            "ctx.save();",
+            "const cv = document.createElement('canvas');",
+            'const cv = document.createElement("canvas");',
+            "// Pure canvas; no DOM, no fetch, no document.title",
+            "/* addEventListener, setTimeout mentioned only in comment */",
+            "if (x === 1) ctx.restore();",
+        ]
+        for sample in good_samples:
+            with self.subTest(good=sample):
+                self.assertEqual(
+                    [],
+                    find_mr1_violations(sample),
+                    f"Unexpected MR1 violation for: {sample}",
+                )
+
+    def test_ac2_mascot_and_enderman_mr1_compliance(self):
+        for rel in ("mascot.js", "enderman.js"):
+            path = GUI_DIR / rel
+            with self.subTest(file=rel):
+                self.assertTrue(path.is_file(), f"Missing gui/{rel}")
+                violations = find_mr1_violations(path.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    [], violations, f"MR1 violations in gui/{rel}: {violations}"
+                )
+
     def test_ac3_r1_detector_catches_bad_and_accepts_good(self):
         bad_samples = [
             'try:\n pass\nexcept Exception as e:\n log(f"{e}")\n',
@@ -391,7 +520,7 @@ class ConventionTests(unittest.TestCase):
                 "Model Picker",
                 "Unsaved-change",
                 "Enable Background Auto-Run",
-                'the **Start** button',
+                "the **Start** button",
             ):
                 self.assertNotIn(gone, text, doc)
         self.assertGreater(found, 8)

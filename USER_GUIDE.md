@@ -114,14 +114,14 @@ Adding another account is slightly different, so please follow these steps:
 ### Starting a Session
 
 1. Open AutoRewarder (the **Outer Islands** main window displays each account as an End-stone pillar with a glowing crystal; with more than 8 accounts, use the `<` / `>` arrow stones to switch pages)
-2. Click an account's pillar to select it (gray pillars open First Setup; teal-green = done today; violet = ready; amber = needs attention)
+2. Click the **End Crystal** on top of an account's pillar to select it (gray crystals open First Setup; teal-green = done today; violet = ready; amber = needs attention)
 3. Set PC and Mobile query counts (PC 0-130, Mobile 0-99) by typing or clicking `−` / `+`. Set one to 0 to skip it. Your preferred search limits are saved automatically and will load on your next launch.
 4. Use the three **Eye-of-Ender switches** below the portals (**open eye = on**, **closed eye = off**):
    - **Daily tasks only** — skips PC and Mobile searches (dims the count boxes) and runs only dashboard tasks.
    - **Include Daily tasks** — adds the Daily Set and visual search to **Run all** batches (saved across restarts).
    - **Browser hidden / Browser visible** — open the eye to watch Edge during runs, or close it to hide the browser.
 5. Click the **Start run** portal for the selected account, or the **Run all** portal to run every ready account in turn.
-6. The baby void dragon hovers over the active account (its pillar fills with light as searches finish) and sleeps when idle or during coffee breaks. Click the **points** readout for **Statistics**, the **activity log** for **History**, or the header icons for **Background logs**, **Accounts**, and **Settings**.
+6. The baby void dragon hovers beside the active account with a healing beam from its crystal (the pillar fills with light as searches finish), naps when idle or during coffee breaks, reacts when clicked, and chases visiting Endermen when you click one. Click the **points** readout for **Statistics**, the **activity log** for **History**, or the header icons for **Background logs**, **Accounts**, and **Settings**.
 7. To interrupt the run at any time, click the **Stop** button next to the status line — it appears whenever a run is active, closes the browser cleanly, and leaves no orphan processes behind.
 
 > [!TIP]
@@ -318,7 +318,7 @@ To disable automated background runs, turn off **Settings → General → Backgr
 
 ### Managing accounts
 
-Open the **Accounts** overlay from the accounts icon in the top-right header. Each account sits on a floating island with its status crystal (green when done today, violet when ready, amber when it needs attention, gray when setup is pending) and buttons to **Run setup again**, **rename**, or **delete** it — deleting removes the browser profile, history and daily-set status for good. **Add account** at the bottom starts the setup flow for a new account. Switching the active account is done by clicking its pillar on the main screen.
+Open the **Accounts** overlay from the accounts icon in the top-right header. Each account sits on a floating island with its status crystal (green when done today, violet when ready, amber when it needs attention, gray when setup is pending) and buttons to **Run setup again**, **rename**, or **delete** it — deleting removes the browser profile, history and daily-set status for good. **Add account** at the bottom starts the setup flow for a new account. Switching the active account is done by clicking its crystal on the main screen.
 
 The project link on GitHub is available in **Settings → General**.
 

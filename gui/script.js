@@ -220,15 +220,25 @@ function render_pillars(sceneAccounts) {
       (p.state === 'running' ? ' running' : '') +
       (p.state === 'failed' ? ' failed' : '') +
       (p.state === 'setup' ? ' setup' : '');
-    btn.style.left = (((p.x - p.g / 2) / 320) * 100) + '%';
-    btn.style.width = ((p.g / 320) * 100) + '%';
+    // Crystal hitbox: 20x24 scene units centered on the End Crystal at (p.x, 152 - p.h - 12).
+    btn.style.left = (((p.x - 10) / 320) * 100) + '%';
+    btn.style.top = (((128 - p.h) / 400) * 100) + '%';
+    btn.style.width = ((20 / 320) * 100) + '%';
+    btn.style.height = ((24 / 400) * 100) + '%';
     btn.setAttribute('aria-label', `${p.label} — ${_account_state_label(p.state, rawAcc)}`);
     if (isSel) btn.setAttribute('aria-current', 'true');
     btn.title = `${p.label} · ${_account_state_label(p.state, rawAcc)}`;
     btn.disabled = runActive;
 
+    // Keep the label inside .ac-pillar (existing test/contrast contract), positioned
+    // at the old bottom band with pointer-events: none so clicks pass to the scene.
     const span = document.createElement('span');
     span.textContent = p.label;
+    const oldBottomY = 400 * (0.1875 + 0.24) - 320 * 0.006;
+    const btnBottomY = 152 - p.h;
+    span.style.left = (((10 - p.g / 2) / 20) * 100) + '%';
+    span.style.width = ((p.g / 20) * 100) + '%';
+    span.style.bottom = (((btnBottomY - oldBottomY) / 24) * 100) + '%';
     btn.appendChild(span);
 
     btn.addEventListener('click', () => {
@@ -324,6 +334,17 @@ function update_account_run_state(accountId, state, progress, reason) {
     const finished = accountsCache.find(a => a.id === accountId);
     const startedToday = !prev || !prev.day || prev.day === local_iso_date();
     if (finished && progVal !== null && startedToday) finished.completed_today = true;
+    // Daily tasks only sends progress null, so visual state skips 'done' unless we fire it here.
+    if (
+      prev &&
+      prev.state === 'running' &&
+      progVal === null &&
+      !(finished && finished.completed_today) &&
+      sceneInstance &&
+      sceneInstance.mascot
+    ) {
+      sceneInstance.mascot.event('done', accountId);
+    }
   } else if (norm === 'idle' || norm === 'ready') {
     // Keep persistent 'failed' state and its reason until this account runs again.
     if (!prev || prev.state !== 'failed') {
@@ -451,11 +472,36 @@ function _make_eye_checkbox(inputClass, checked, ariaLabel, title) {
   return { wrap, input, cv };
 }
 
+let _pointerOnScene = false;
+
+function has_open_overlay() {
+  for (const id of ['settings_modal', 'accounts_modal', 'app_modal', 'empty_state']) {
+    const el = document.getElementById(id);
+    if (el && !el.hidden) return true;
+  }
+  return false;
+}
+
+function clear_scene_pointer() {
+  _pointerOnScene = false;
+  if (sceneInstance && typeof sceneInstance.setPointer === 'function') {
+    sceneInstance.setPointer(null);
+  }
+  const sceneWin = document.getElementById('main_scene');
+  if (sceneWin) sceneWin.classList.remove('hot');
+}
+
+function sync_scene_cursor(hot) {
+  const sceneWin = document.getElementById('main_scene');
+  if (!sceneWin) return;
+  sceneWin.classList.toggle('hot', Boolean(hot && _pointerOnScene && !has_open_overlay()));
+}
+
 function _init_scene() {
   const cv = document.getElementById('scene_canvas');
   const hcv = document.getElementById('header_dragon');
   if (cv && window.OuterIslandsScene) {
-    sceneInstance = window.OuterIslandsScene.createScene(cv, hcv);
+    sceneInstance = window.OuterIslandsScene.createScene(cv, hcv, sync_scene_cursor);
     const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     sceneInstance.setState({
       reducedMotion: Boolean(reduced),
@@ -556,6 +602,7 @@ function open_modal(opts) {
   confirmBtn.className = 'slab-btn go' + (opts.danger ? ' danger' : '');
 
   backdrop.hidden = false;
+  clear_scene_pointer();
   apply_slab_textures();
   setTimeout(() => (withInput ? input : confirmBtn).focus(), 30);
 
@@ -1085,10 +1132,20 @@ async function start_all_accounts() {
   if (!prevSingleRunning) forget_run_days();
   update_status_indicator('executing');
 
+  const clearRunningAccounts = () => {
+    if (prevSingleRunning) return;
+    for (const [id, st] of Object.entries(accountRunStates)) {
+      if (st && st.state === 'running') update_account_run_state(id, 'ready', null);
+    }
+  };
+
   try {
     await pywebview.api.set_batch_include_daily_tasks(includeDailyTasks);
     const result = await pywebview.api.run_all_accounts(includeDailyTasks);
-    if (!result) return;
+    if (!result) {
+      clearRunningAccounts();
+      return;
+    }
 
     const count = (result.completed_account_ids || []).length;
     const skipped = (result.skipped_account_ids || []).length;
@@ -1104,6 +1161,8 @@ async function start_all_accounts() {
       show_toast('Another AutoRewarder run is active. Try again after it finishes.', 'warning');
       return;
     }
+    // Reset any batch account left on 'running' before marking failed ones.
+    clearRunningAccounts();
     if (result.status === 'completed') {
       if (failedAccounts.length > 0 || dailyTaskFailureAccounts.length > 0) {
         const parts = [];
@@ -1129,6 +1188,10 @@ async function start_all_accounts() {
         );
       }
     } else if (result.status === 'stopped') {
+      const cut = result.failed_account_id;
+      if (cut && (result.retried_account_ids || []).includes(cut)) {
+        update_account_run_state(cut, 'failed', null);
+      }
       for (const f of failedAccounts) {
         if (f.id) update_account_run_state(f.id, 'failed', null, format_missing_reason(f.missing, f.error));
       }
@@ -1144,6 +1207,7 @@ async function start_all_accounts() {
   } catch (err) {
     console.error('run_all_accounts failed:', err);
     show_toast('Could not start the multi-account run.', 'error');
+    clearRunningAccounts();
     batchRunning = prevBatchRunning;
     singleRunActive = prevSingleRunning;
     set_batch_controls(prevBatchRunning);
@@ -1284,6 +1348,46 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!rect.width) return;
       const ratio = (e.clientX - rect.left) / rect.width;
       sceneInstance.setLookX(Math.round((ratio - 0.5) * 6));
+    });
+  }
+  const stirMascot = () => {
+    if (sceneInstance && sceneInstance.mascot && !(sceneInstance.getState && sceneInstance.getState().reducedMotion)) {
+      sceneInstance.mascot.stir();
+    }
+  };
+  for (const evName of ['pointermove', 'pointerdown', 'wheel']) {
+    document.addEventListener(evName, stirMascot);
+  }
+  if (sceneWin) {
+    const toScene = e => {
+      const rect = sceneWin.getBoundingClientRect();
+      return [
+        ((e.clientX - rect.left) / rect.width) * 320,
+        ((e.clientY - rect.top) / rect.height) * 400,
+      ];
+    };
+    sceneWin.addEventListener('pointermove', e => {
+      if (!sceneInstance || typeof sceneInstance.setPointer !== 'function') return;
+      if (e.target !== sceneWin || has_open_overlay()) {
+        clear_scene_pointer();
+        return;
+      }
+      const rect = sceneWin.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      _pointerOnScene = true;
+      const [sx, sy] = toScene(e);
+      sync_scene_cursor(sceneInstance.setPointer(sx, sy));
+    });
+    sceneWin.addEventListener('pointerleave', () => {
+      clear_scene_pointer();
+    });
+    sceneWin.addEventListener('click', e => {
+      if (!sceneInstance || typeof sceneInstance.pokeAt !== 'function') return;
+      if (e.target !== sceneWin || has_open_overlay()) return;
+      const rect = sceneWin.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const [sx, sy] = toScene(e);
+      sceneInstance.pokeAt(sx, sy);
     });
   }
 
@@ -1621,6 +1725,7 @@ function open_accounts_modal() {
   if (!backdrop) return;
   _lastFocusBeforeModal = document.activeElement;
   backdrop.hidden = false;
+  clear_scene_pointer();
   if (typeof render_accounts_section === 'function') {
     render_accounts_section(accountsCache);
   }
@@ -1684,6 +1789,7 @@ function open_settings_modal() {
   if (saveBtn) saveBtn.disabled = true;
   _lastFocusBeforeModal = document.activeElement;
   backdrop.hidden = false;
+  clear_scene_pointer();
   show_settings_section(currentSettingsSection);
   sync_settings_eyes();
   apply_slab_textures();
@@ -2512,6 +2618,7 @@ function refresh_account_ui() {
     const emptyState = document.getElementById('empty_state');
     if (accountsCache.length === 0) {
       emptyState.hidden = false;
+      clear_scene_pointer();
     } else {
       emptyState.hidden = true;
     }

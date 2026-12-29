@@ -898,6 +898,54 @@ class RetryPassAndResultTests(unittest.TestCase):
         self.assertEqual("stopped", res["status"])
         self.assertEqual(3, len(calls))
 
+    def test_stop_in_retry_exact_answer_shape(self):
+        """Pin the exact dict run_all_accounts returns when stopped mid-retry."""
+        api = _make_batch_api(
+            entries=[
+                {"id": "orig", "label": "Orig", "first_setup_done": True},
+                {"id": "a1", "label": "One", "first_setup_done": True},
+            ]
+        )
+        calls = []
+
+        def run_current(pc, mob, include_daily_tasks, **kw):
+            aid = api.account_manager.current_id()
+            calls.append(aid)
+            if len(calls) == 2:
+                api._stop_event.set()
+                return {
+                    "completed": False,
+                    "stopped": True,
+                    "error": None,
+                    "pc_completed": 0,
+                    "mobile_completed": 0,
+                    "daily_success": None,
+                }
+            return {
+                "completed": False,
+                "stopped": False,
+                "error": "pc_search_incomplete",
+                "pc_completed": 1,
+                "mobile_completed": 0,
+                "daily_success": None,
+            }
+
+        api._run_current_account = run_current
+        res = api.run_all_accounts(include_daily_tasks=False)
+        self.assertEqual(
+            {
+                "status": "stopped",
+                "completed_account_ids": [],
+                "skipped_account_ids": ["orig"],
+                "failed_accounts": [],
+                "daily_task_failure_accounts": [],
+                "retried_account_ids": ["a1"],
+                "failed_account_id": "a1",
+                "error": None,
+            },
+            res,
+        )
+
     def test_ac17d_stop_while_waiting_for_scheduled_run(self):
         api = _make_batch_api()
 

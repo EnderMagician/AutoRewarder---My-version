@@ -42,6 +42,8 @@
     E: '#cc22fa',
     o: '#6d57ad',
     s: '#7a3f96',
+    w: '#ffffff',
+    k: '#ff7fb8',
   };
 
   function hs(x, y) {
@@ -190,7 +192,11 @@
     }
   }
 
-  function makeDragonSprite(pose, shut) {
+  // eye: 0 open, 1 shut, 2 happy, 3 dizzy, 4 wide, 5 half. opt: head offset, tail, mouth.
+  function makeDragonSprite(pose, eye, opt) {
+    const o = opt || {};
+    const hx = o.hx || 0;
+    const hy = o.hy || 0;
     const GW = 26;
     const GH = 20;
     const G = Array.from({ length: GH }, () => Array(GW).fill(''));
@@ -245,18 +251,33 @@
       f('g', x + 4, y + 5);
       f('g', x + 7, y + 5);
       f('0', x + 3, y + 7, 6);
-      if (shut) {
-        f('s', x + 1, y + 3, 2);
-        f('s', x + 6, y + 3, 2);
-      } else {
-        f('e', x + 1, y + 2, 2);
-        f('E', x + 1, y + 3, 2);
-        f('e', x + 6, y + 2, 2);
-        f('E', x + 6, y + 3, 2);
+      if (o.mouth) {
+        f('k', x + 4, y + 7, 4, 2);
+        f('0', x + 3, y + 9, 6);
+      }
+      for (const [i, wx] of [[x + 1, x], [x + 6, x + 5]]) {
+        if (eye === 1) {
+          f('s', i, y + 3, 2);
+        } else if (eye === 2) {
+          f('e', wx, y + 3);
+          f('e', wx + 1, y + 2);
+          f('e', wx + 2, y + 3);
+        } else if (eye === 3) {
+          for (const [a, b] of [[0, 2], [2, 2], [1, 3], [0, 4], [2, 4]]) f('e', wx + a, y + b);
+        } else if (eye === 4) {
+          f('w', i, y + 1, 2, 3);
+          f('E', i, y + 2, 2, 2);
+        } else if (eye === 5) {
+          f('s', i, y + 2, 2);
+          f('E', i, y + 3, 2);
+        } else {
+          f('e', i, y + 2, 2);
+          f('E', i, y + 3, 2);
+        }
       }
     };
     if (pose === 3) {
-      shut = 1;
+      eye = 1;
       f('1', 2, 10, 12, 5);
       f('2', 3, 9, 10, 1);
       for (const x of [4, 6, 8, 10]) f('g', x, 8);
@@ -268,13 +289,15 @@
       for (const x of [5, 8, 11]) f('g', x, 14);
     } else {
       const fly = pose < 3;
-      f('1', 0, 7, 2, 2);
-      f('1', 2, 8, 2, 2);
+      const tip = [0, -3, 2][o.tail || 0];
+      const mid = [0, -1, 1][o.tail || 0];
+      f('1', 0, 7 + tip, 2, 2);
+      f('1', 2, 8 + mid, 2, 2);
       f('1', 4, 9, 3, 2);
-      f('g', 0, 6);
-      f('g', 2, 7);
+      f('g', 0, 6 + tip);
+      f('g', 2, 7 + mid);
       f('g', 4, 8);
-      f('2', 2, 8);
+      f('2', 2, 8 + mid);
       f('1', 7, 9, 8, 5);
       f('2', 7, 9, 8, 1);
       f('0', 8, 13, 6);
@@ -292,9 +315,10 @@
         [[7, 14], [0, 14], [6, 17]],
         null,
         [[6, 4], [0, 9], [5, 12]],
+        [[7, 1], [0, 1], [3, 8]],
       ][pose];
       wing([10, 10], wingArgs[0], wingArgs[1], wingArgs[2]);
-      head(13, 3);
+      head(13 + hx, 3 + hy);
     }
     const cv = mkc(GW, GH);
     const g = cv.getContext('2d');
@@ -314,7 +338,15 @@
         }
       });
     });
+    cv.mask = G.map((row) => row.map(Boolean));
     return cv;
+  }
+
+  const _poses = new Map();
+  function dragonFrame(pose, eye, o) {
+    const key = [pose, eye, o.hx, o.hy, o.tail, o.mouth].join();
+    if (!_poses.has(key)) _poses.set(key, makeDragonSprite(pose, eye, o));
+    return _poses.get(key);
   }
 
   let _DR = null;
@@ -575,7 +607,7 @@
     };
   }
 
-  function createScene(canvas, headerCanvas) {
+  function createScene(canvas, headerCanvas, onHover) {
     const c = canvas.getContext('2d');
     const hc = headerCanvas ? headerCanvas.getContext('2d') : null;
     const bgCanvas = buildMainBg();
@@ -591,11 +623,6 @@
     };
 
     const EO = [0, 1, 0];
-    let px = 160;
-    let tx = 160;
-    let face = false;
-    let idle = 0;
-    let spark = [];
     let lookX = 0;
     let lastTs = 0;
     let rafId = null;
@@ -615,17 +642,23 @@
       c.globalAlpha = 1;
     }
 
-    function burst(colors) {
-      for (let i = 0; i < 36; i++) {
-        spark.push({
-          x: px + (face ? -20 : 20),
-          y: 130,
-          a: (face ? -1 : 1) * Math.random() * 2.2,
-          b: -Math.random() * 1.9,
-          l: 1,
-          k: colors[i % colors.length],
-        });
-      }
+    const mascot =
+      global.OuterIslandsMascot && global.OuterIslandsEndermen
+        ? global.OuterIslandsMascot.create({
+            R: R,
+            GL: GL,
+            glow: glow,
+            sprite: dragonFrame,
+            hs: hs,
+            endermen: global.OuterIslandsEndermen.create({ R: R }),
+          })
+        : null;
+    let pointer = null;
+    let lastHot = false;
+    let stillTimer = null;
+
+    function crystalY(p, i, t) {
+      return 152 - p.h - 12 + Math.round(Math.sin(t / 420 + i) * 2);
     }
 
     function pillar(p, i, t) {
@@ -660,7 +693,7 @@
         c.globalAlpha = 1;
       }
 
-      const by = y - 12 + Math.round(Math.sin(t / 420 + i) * 2);
+      const by = crystalY(p, i, t);
       c.globalAlpha = 0.16;
       for (const r of [15, 11, 7]) {
         for (let q = -r; q <= r; q++) {
@@ -677,21 +710,6 @@
       }
       R(c, '#fff', p.x - 1, by - 2, 2, 3);
       R(c, A, x + 3, y - 2, 6, 2);
-
-      if (st === 'running' || st === 'run') {
-        for (let k = Math.max(0, by - 46); k < by - 8; k += 2) {
-          c.globalAlpha = Math.min(1, (k - by + 46) / 26);
-          R(
-            c,
-            (k / 2 + ((t / 60) | 0)) & 1 ? '#ffd9fb' : '#b45cff',
-            p.x + Math.round(Math.sin(k * 0.22 - t / 130) * 2),
-            k,
-            2,
-            2
-          );
-        }
-        c.globalAlpha = 1;
-      }
     }
 
     function portal(cx, cy, t, hot) {
@@ -811,79 +829,38 @@
       c.globalAlpha = 1;
 
       const layout = layoutPillars(state.accounts, state.page);
+      const isRunning = Boolean(state.run);
+      if (mascot) {
+        mascot.step(t, {
+          layout: layout,
+          placement: computeDragonPlacement(
+            state.accounts,
+            state.page,
+            state.selected,
+            isRunning,
+            Boolean(state.coffeeBreak)
+          ),
+          run: isRunning,
+          coffee: Boolean(state.coffeeBreak),
+          reduced: state.reducedMotion,
+          pointer: pointer,
+          crystalY: (p) => crystalY(p, layout.items.indexOf(p), t),
+        });
+        mascot.draw(c, t, true);
+      }
       layout.items.forEach((p, i) => {
         const st = GL[p.state] ? p.state : 'ready';
         glow(GL[st][1], p.x, 154, 15, 5, 0.16);
         pillar(p, i, t);
       });
-      const placement = computeDragonPlacement(
-        state.accounts,
-        state.page,
-        state.selected,
-        Boolean(state.run),
-        Boolean(state.coffeeBreak)
-      );
-      tx = placement.x;
-
-      // Dragon motion & state poses
-      const d = tx - px;
-      const flying = !state.reducedMotion && Math.abs(d) > 2;
-      if (state.reducedMotion) {
-        px = tx;
-        face = placement.faceLeft;
-      } else if (flying) {
-        px += Math.sign(d) * Math.min(Math.abs(d), 4.5);
-        face = d < 0;
-        idle = 0;
-      } else {
-        px = tx;
-        face = placement.faceLeft;
-        idle++;
-      }
-      const dragZoom = placement.zoom;
-      const dragW = placement.width;
-      const isRunning = Boolean(state.run);
-      const isSleeping = state.coffeeBreak || (!isRunning && idle > 170);
-      const hover = flying || (isRunning && !state.coffeeBreak) || placement.mode.startsWith('arrow-');
-      const dy = hover
-        ? Math.max(121, placement.y + Math.round(Math.sin(t / 260) * 1.5))
-        : placement.y;
-      const pose = hover
-        ? [0, 1, 2, 1][((t / 110) | 0) % 4]
-        : isSleeping
-        ? 3
-        : 4;
-      glow('#a970ff', px, dy + 16, 24, 16, 0.2);
-      putDragon(
-        c,
-        pose,
-        px - dragW / 2,
-        dy,
-        !state.reducedMotion && t % 3400 < 150,
-        face,
-        dragZoom
-      );
-
-      if (pose === 3 && !state.reducedMotion) {
-        for (let i = 0; i < 3; i++) {
-          const f = (t / 2600 + i / 3) % 1;
-          c.globalAlpha = 1 - f;
-          R(c, '#d6c3fa', px + 12 + f * 8, dy + 6 - f * 16, 3, 1);
-          R(c, '#d6c3fa', px + 13 + f * 8, dy + 7 - f * 16, 1, 1);
-          R(c, '#d6c3fa', px + 12 + f * 8, dy + 8 - f * 16, 3, 1);
+      if (mascot) {
+        mascot.draw(c, t, false);
+        const hot = Boolean(pointer && mascot.hit(pointer.x, pointer.y));
+        if (hot !== lastHot) {
+          lastHot = hot;
+          if (onHover) onHover(hot);
         }
-        c.globalAlpha = 1;
       }
-
-      spark = spark.filter((q) => (q.l -= 0.04) > 0);
-      for (const q of spark) {
-        q.x += q.a;
-        q.y += q.b;
-        q.b += 0.03;
-        c.globalAlpha = q.l;
-        R(c, q.k, q.x, q.y, 2, 2);
-      }
-      c.globalAlpha = 1;
 
       glow('#3fcf9f', 82, 232, 56, 15, state.run === 'one' ? 0.3 : 0.1);
       glow('#3fcf9f', 238, 232, 56, 15, state.run === 'all' ? 0.3 : 0.1);
@@ -968,10 +945,8 @@
       for (const acc of accounts) {
         const prev = prevStates[acc.id];
         if (prev !== acc.state) {
-          if (acc.state === 'done' && prev === 'running') {
-            burst(['#c9ffe9', '#3fcf9f', '#fff6c9']);
-          } else if (acc.state === 'failed' && prev === 'running') {
-            burst(['#ffd48a', '#c9712f']);
+          if (mascot && prev === 'running' && (acc.state === 'done' || acc.state === 'failed')) {
+            mascot.event(acc.state, acc.id);
           }
           prevStates[acc.id] = acc.state;
         }
@@ -993,8 +968,33 @@
       lookX = Math.max(-4, Math.min(4, v | 0));
     }
 
+    // Scene coordinates (320x400), or null when the pointer leaves.
+    function setPointer(x, y) {
+      const leaving = x === null || x === undefined;
+      pointer = leaving ? null : { x: x, y: y };
+      if (!leaving && !state.reducedMotion && mascot) mascot.stir();
+      lastHot = Boolean(pointer && mascot && mascot.hit(x, y));
+      return lastHot;
+    }
+
+    // Returns true when the click landed on the dragon or an Enderman.
+    function pokeAt(x, y) {
+      if (!mascot || !mascot.hit(x, y)) return false;
+      mascot.poke(x, y);
+      if (state.reducedMotion) {
+        drawFrame(0);
+        clearTimeout(stillTimer);
+        stillTimer = setTimeout(() => {
+          mascot.clearStillFace();
+          if (!destroyed && state.reducedMotion) drawFrame(0);
+        }, 1200);
+      }
+      return true;
+    }
+
     function destroy() {
       destroyed = true;
+      clearTimeout(stillTimer);
       if (rafId !== null) cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
     }
@@ -1002,6 +1002,9 @@
     return {
       setState: setState,
       setLookX: setLookX,
+      setPointer: setPointer,
+      pokeAt: pokeAt,
+      mascot: mascot,
       getState: () => state,
       getRenderCount: () => renderCount,
       layoutPillars: () => layoutPillars(state.accounts, state.page),
