@@ -1,5 +1,5 @@
 // =========================================================================
-// AutoRewarder — UI script
+// MinecrosoftRewards — UI script
 // =========================================================================
 
 let accountsCache = [];
@@ -936,7 +936,7 @@ function start_bot() {
     .then(result => {
       if (!result) return;
       if (result.error === 'busy') {
-        show_toast('Another AutoRewarder run is active.', 'warning');
+        show_toast('Another MinecrosoftRewards run is active.', 'warning');
       } else if (!result.completed && !result.stopped && result.error) {
         const reason = format_missing_reason(null, result.error);
         if (runAccId) update_account_run_state(runAccId, 'failed', null, reason);
@@ -1158,7 +1158,7 @@ async function start_all_accounts() {
       set_batch_controls(prevBatchRunning);
       if (prevSingleRunning) update_status_indicator('executing');
       else update_status_indicator();
-      show_toast('Another AutoRewarder run is active. Try again after it finishes.', 'warning');
+      show_toast('Another MinecrosoftRewards run is active. Try again after it finishes.', 'warning');
       return;
     }
     // Reset any batch account left on 'running' before marking failed ones.
@@ -1840,7 +1840,7 @@ function open_settings_modal() {
     } else {
       startupRow.classList.remove('row-disabled');
       startupToggle.disabled = false;
-      startupHint.textContent = "Automatically run AutoRewarder in the background at each account's scheduled time.";
+      startupHint.textContent = "Automatically run MinecrosoftRewards in the background at each account's scheduled time.";
     }
 
     // Close-to-tray toggle — default to true if the API failed.

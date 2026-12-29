@@ -1,4 +1,4 @@
-# Pre-commit hooks for AutoRewarder.
+# Pre-commit hooks for MinecrosoftRewards.
 #
 # Mirrors .github/workflows/lint.yml — same tools, same flags — so any commit
 # that passes pre-commit will also pass CI.

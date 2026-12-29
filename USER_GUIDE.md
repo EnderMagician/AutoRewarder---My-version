@@ -1,6 +1,6 @@
-# AutoRewarder — User Guide
+# MinecrosoftRewards — User Guide
 
-Welcome! This guide will help you get started with AutoRewarder and explain all its features. No programming knowledge required.
+Welcome! This guide will help you get started with MinecrosoftRewards and explain all its features. No programming knowledge required.
 
 > [!NOTE]
 > **For screenshots and demo, see the [Screenshots](README.md#screenshots) section in the README.**
@@ -13,7 +13,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 - [Installation](#installation)
 - [First Run & Setup](#first-run--setup)
 
-### Using AutoRewarder
+### Using MinecrosoftRewards
 - [Starting a Session](#starting-a-session)
 - [Daily tasks only](#daily-tasks-only)
 - [Visual Search](#visual-search)
@@ -50,7 +50,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 
 ## Installation
 
-AutoRewarder is available for Windows (installer and portable) and Linux.
+MinecrosoftRewards is available for Windows (installer and portable) and Linux.
 
 For download links and installation instructions, please refer to the [Install](README.md#install) section in the README.
 
@@ -58,7 +58,7 @@ For download links and installation instructions, please refer to the [Install](
 
 ## First Run & Setup
 
-On first launch, AutoRewarder starts with no accounts. You will see an empty state with an **Add account** button (also available inside the **Accounts** overlay from the header).
+On first launch, MinecrosoftRewards starts with no accounts. You will see an empty state with an **Add account** button (also available inside the **Accounts** overlay from the header).
 
 ### What is First Setup?
 
@@ -113,7 +113,7 @@ Adding another account is slightly different, so please follow these steps:
 
 ### Starting a Session
 
-1. Open AutoRewarder (the **Outer Islands** main window displays each account as an End-stone pillar with a glowing crystal; with more than 8 accounts, use the `<` / `>` arrow stones to switch pages)
+1. Open MinecrosoftRewards (the **Outer Islands** main window displays each account as an End-stone pillar with a glowing crystal; with more than 8 accounts, use the `<` / `>` arrow stones to switch pages)
 2. Click the **End Crystal** on top of an account's pillar to select it (gray crystals open First Setup; teal-green = done today; violet = ready; amber = needs attention)
 3. Set PC and Mobile query counts (PC 0-130, Mobile 0-99) by typing or clicking `−` / `+`. Set one to 0 to skip it. Your preferred search limits are saved automatically and will load on your next launch.
 4. Use the three **Eye-of-Ender switches** below the portals (**open eye = on**, **closed eye = off**):
@@ -125,11 +125,11 @@ Adding another account is slightly different, so please follow these steps:
 7. To interrupt the run at any time, click the **Stop** button next to the status line — it appears whenever a run is active, closes the browser cleanly, and leaves no orphan processes behind.
 
 > [!TIP]
-> Closing the main window sends AutoRewarder to the system tray. Use the tray icon to reopen the window or choose **Exit** to fully close the app.
+> Closing the main window sends MinecrosoftRewards to the system tray. Use the tray icon to reopen the window or choose **Exit** to fully close the app.
 
 ### What's Happening?
 
-- AutoRewarder opens Microsoft Edge (you can watch it while the **Browser visible** eye is open)
+- MinecrosoftRewards opens Microsoft Edge (you can watch it while the **Browser visible** eye is open)
 - It searches the account's [search interests](#search-interests) (or random queries from a built-in list of +10k real search queries, or your own LLM provider if enabled)
 - Each search behaves like a person searching (see [Search behavior](#search-behavior))
 - By default, it runs the PC phase first, then the Mobile phase (iPhone emulation). If **Daily Set first** is enabled, the Daily Set and More Activities run before the PC searches.
@@ -142,7 +142,7 @@ Adding another account is slightly different, so please follow these steps:
 - The process continues until all searches are complete, or until you click **Stop**
 - You'll see updates in the log window
 
-If a new version is available, AutoRewarder can show an update notification and a download link.
+If a new version is available, MinecrosoftRewards can show an update notification and a download link.
 
 ### Search behavior
 
@@ -180,7 +180,7 @@ The visual-search flow is designed to:
 - You can start another session or close the app
 - The run is added to your [run history](#run-history)
 - If you stopped the run via **Stop**, partial progress is kept (whatever searches and daily-task clicks already happened are credited as usual)
-- Closing the window sends AutoRewarder to the system tray; use the tray icon to reopen or **Exit** to fully close the app
+- Closing the window sends MinecrosoftRewards to the system tray; use the tray icon to reopen or **Exit** to fully close the app
 
 ---
 
@@ -220,7 +220,7 @@ In **Settings → Search pace**, you can configure the random delay between manu
 - Allowed values range from **0 to 1,800 seconds**
 - The default range is **4–10 seconds**
 
-For each search, AutoRewarder randomly selects a delay between the configured minimum and maximum values. This allows you to make manual search runs faster or spread them out more gradually.
+For each search, MinecrosoftRewards randomly selects a delay between the configured minimum and maximum values. This allows you to make manual search runs faster or spread them out more gradually.
 
 The values are saved in the application settings and reused during future manual runs.
 
@@ -258,7 +258,7 @@ The same section contains **Daily Set first**. It is **off by default**, so PC s
 
 ### Force daily tasks & visual search
 
-AutoRewarder records, per account and per day, that the Daily Set and the Visual Search have been done, so a second run of the same day skips them. In **Settings → Daily tasks**, two toggles let you override that record:
+MinecrosoftRewards records, per account and per day, that the Daily Set and the Visual Search have been done, so a second run of the same day skips them. In **Settings → Daily tasks**, two toggles let you override that record:
 
 - **Force Daily tasks:** runs the Daily Set and More Activities even when today is already marked as done. Cards that are genuinely complete are still skipped by the card-level detection, so a forced run on a real already-done day just confirms the state.
 - **Force visual search:** runs the visual search even when today is already marked as done. A different image is picked each time, so nothing is uploaded twice.
@@ -292,24 +292,24 @@ Each account searches like one person with a few hobbies, instead of picking ran
 
 ### AI-generated search terms (LLM)
 
-By default, AutoRewarder draws its searches from a large built-in list of English queries. If you'd prefer searches that look natural in **your own language**, turn on **Settings → Search terms → Write search terms with AI** and provide your own LLM API key (bring-your-own-key).
+By default, MinecrosoftRewards draws its searches from a large built-in list of English queries. If you'd prefer searches that look natural in **your own language**, turn on **Settings → Search terms → Write search terms with AI** and provide your own LLM API key (bring-your-own-key).
 
 - **Provider & model:** Choose OpenAI, OpenAI-compatible, Anthropic, or Google Gemini. Leave **Model** empty to use a sensible model for that provider, or type the model id from your provider's documentation.
-- **Base URL (OpenAI-compatible only):** Enter the endpoint URL for services that expose an OpenAI-style API (e.g. Groq, OpenRouter, or a local server) such as `https://api.example.com/v1`. If the URL does not end in `/v1`, AutoRewarder appends it automatically.
+- **Base URL (OpenAI-compatible only):** Enter the endpoint URL for services that expose an OpenAI-style API (e.g. Groq, OpenRouter, or a local server) such as `https://api.example.com/v1`. If the URL does not end in `/v1`, MinecrosoftRewards appends it automatically.
 - **API key:** Paste a key from your chosen provider. You create one on the provider's own site (OpenAI Platform, Anthropic Console or Google AI Studio). The key is stored locally in your `settings.json` (plain text) and is only sent to that provider to request queries — no personal data is shared.
-- **Language:** Leave **`auto`** to follow the language of the computer running AutoRewarder (detected automatically), or type a locale such as `fr-FR`, `it-IT`, or `en-US` to force one.
+- **Language:** Leave **`auto`** to follow the language of the computer running MinecrosoftRewards (detected automatically), or type a locale such as `fr-FR`, `it-IT`, or `en-US` to force one.
 
-When the in-memory pool of generated queries runs short, AutoRewarder asks the provider for a fresh batch in your language, about the account's [search interests](#search-interests) unless it is set to Random mix, and keeps the unused queries for later searches while the app is running. Generated queries are filtered against the account's recent searches. If generation fails for any reason — no key, an invalid key, an exceeded quota, or no internet — or returns too few queries, the built-in lists fill the gap, so your run always completes.
+When the in-memory pool of generated queries runs short, MinecrosoftRewards asks the provider for a fresh batch in your language, about the account's [search interests](#search-interests) unless it is set to Random mix, and keeps the unused queries for later searches while the app is running. Generated queries are filtered against the account's recent searches. If generation fails for any reason — no key, an invalid key, an exceeded quota, or no internet — or returns too few queries, the built-in lists fill the gap, so your run always completes.
 
 > [!NOTE]
 > Using an LLM provider may incur costs on your provider account, depending on their pricing. Query generation uses very few tokens per run.
 
 ### Autostart & Daily Run Time
-When enabled, AutoRewarder uses your operating system's native task scheduler (Windows Task Scheduler or Linux systemd) to launch headless runs in the background.
+When enabled, MinecrosoftRewards uses your operating system's native task scheduler (Windows Task Scheduler or Linux systemd) to launch headless runs in the background.
 
 - **Independent Schedules:** You can set a specific **Daily run time** (HH:MM) for each account individually on its account page in Settings.
 - **Missed Run Catch-up:** If your computer is turned off or asleep during a scheduled time, the run is not lost. The system will automatically catch up and execute the task as soon as the computer is available again.
-- **Smart Deduplication:** If you manually start a run before a delayed catch-up task fires, AutoRewarder detects this and safely skips the scheduled run to prevent double execution.
+- **Smart Deduplication:** If you manually start a run before a delayed catch-up task fires, MinecrosoftRewards detects this and safely skips the scheduled run to prevent double execution.
 
 To disable automated background runs, turn off **Settings → General → Background auto-run** or disable scheduling for specific accounts.
 
@@ -323,25 +323,25 @@ Open the **Accounts** overlay from the accounts icon in the top-right header. Ea
 The project link on GitHub is available in **Settings → General**.
 
 ### System Tray & Application Exit
-By default, clicking the "X" on the main window sends AutoRewarder to the system tray. This allows the application to remain active for background tasks.
+By default, clicking the "X" on the main window sends MinecrosoftRewards to the system tray. This allows the application to remain active for background tasks.
 
 - You can click the tray icon to reopen the interface, or right-click it and select **Exit** to fully terminate the process.
 - **Close to tray toggle:** If you prefer the application to completely shut down when you click the "X" button, turn off **Settings → General → Close to tray**.
-- **Opening it again:** only one AutoRewarder window can be open. If you start the app while it is already running, also when it is hidden in the tray, the running window comes to the front instead. Scheduled background runs are separate and keep working.
+- **Opening it again:** only one MinecrosoftRewards window can be open. If you start the app while it is already running, also when it is hidden in the tray, the running window comes to the front instead. Scheduled background runs are separate and keep working.
 - **Closing during a run:** when the app really closes (**Exit**, or the X with **Close to tray** off), a run in progress is stopped first. A First Setup that is still open is cancelled: its Edge window closes and an account you were just adding is removed again.
 - *Note: Changing **Close to tray** takes effect the next time the app starts.*
 
 ### How to check if it's running or stop it (Task Manager)
 
-If the AutoRewarder window is open, the in-app **Stop** button is the cleanest way to halt a run — it closes the browser, kills the WebDriver, and leaves no orphan Edge processes behind.
+If the MinecrosoftRewards window is open, the in-app **Stop** button is the cleanest way to halt a run — it closes the browser, kills the WebDriver, and leaves no orphan Edge processes behind.
 
 For background runs (Autostart or CLI mode) where there's no visible window, use Task Manager:
 
 **To check status or force stop:**
 1. Open **Task Manager** (`Ctrl + Shift + Esc`).
-2. Look for `AutoRewarder.exe` in the **Processes** tab.
+2. Look for `MinecrosoftRewards.exe` in the **Processes** tab.
 3. If it's there, the bot is active.
-4. To stop the bot, right-click `AutoRewarder.exe` and select **End task**.
+4. To stop the bot, right-click `MinecrosoftRewards.exe` and select **End task**.
 
 <img src="assets/screenshots/tasks.jpg" width="400">
 
@@ -421,11 +421,11 @@ To view background logs, click the **Background logs** icon in the top-right hea
 ### ❌ Don'ts
 
 - Don't do all your searches in one quick burst. Rushing your searches can trigger the anti-fraud systems.
-- Don't manually interact with the AutoRewarder Edge profile while it is running (you can still use your main profile)
-- Don't use Bing while AutoRewarder is performing searches (it may be detected as unusual activity)
+- Don't manually interact with the MinecrosoftRewards Edge profile while it is running (you can still use your main profile)
+- Don't use Bing while MinecrosoftRewards is performing searches (it may be detected as unusual activity)
 - Don't force-close the app while a session is running
 - Don't modify files in runtime directories manually
-- Don't run multiple AutoRewarder instances simultaneously
+- Don't run multiple MinecrosoftRewards instances simultaneously
 - Don't run multiple accounts at the same time
 - Don't run multiple accounts from the same IP address
 
@@ -440,7 +440,7 @@ To keep your accounts safe and avoid detection, we highly recommend following on
 
 ## Runtime Data
 
-AutoRewarder stores your settings, search history, logs, and account profiles in a dedicated data folder. Depending on your OS and whether you use a portable version, these files are located in different directories.
+MinecrosoftRewards stores your settings, search history, logs, and account profiles in a dedicated data folder. Depending on your OS and whether you use a portable version, these files are located in different directories.
 
 If you need to access these files directly (e.g., for backup or troubleshooting), see the [Where your data is stored](README.md#where-your-data-is-stored) section in the README for paths and directory structures.
 
@@ -455,12 +455,12 @@ If you need to access these files directly (e.g., for backup or troubleshooting)
 - In the **Accounts** overlay in the header, choose **Run setup again** for the affected account
 
 **`session not created: DevToolsActivePort file doesn't exist` / Edge failed to start:**
-- Close AutoRewarder and any Edge windows
+- Close MinecrosoftRewards and any Edge windows
 - Kill all Edge and WebDriver processes:
   - **Windows:** Open Task Manager and end all `msedge.exe` processes (and `msedgedriver.exe` if present).
   - **Linux:** Run `pkill -f msedge` and `pkill -f msedgedriver` in your terminal.
 - Open Edge normally and complete any pending updates at `edge://settings/help`
-- Re-run AutoRewarder
+- Re-run MinecrosoftRewards
 - If it still fails, open the **Accounts** overlay in the header and choose **Run setup again**
 
 **Application crashes on startup:**
@@ -487,14 +487,14 @@ If your issue isn't listed, please open an issue on GitHub.
 
 ## FAQ
 
-**Q: Is AutoRewarder safe?**
+**Q: Is MinecrosoftRewards safe?**
 
-A: AutoRewarder is completely free of viruses and malware. The project is fully open-source, so you are welcome to inspect the code yourself. It also isolates its activity in a separate browser profile to protect your personal data.
+A: MinecrosoftRewards is completely free of viruses and malware. The project is fully open-source, so you are welcome to inspect the code yourself. It also isolates its activity in a separate browser profile to protect your personal data.
 
 **Q: Will this ban my Microsoft Rewards account?**
 
 A: Microsoft Rewards' Terms of Service prohibit automation. Use at your own risk.
-AutoRewarder is designed to mimic human behavior using advanced scheduling, realistic search queries, and W3C Actions (Bezier curves, human-like typing) to reduce the risk of detection. However, there is always a possibility of account suspension if detected such as searching with Bing while AutoRewarder is running or running multiple sessions at the same time.
+MinecrosoftRewards is designed to mimic human behavior using advanced scheduling, realistic search queries, and W3C Actions (Bezier curves, human-like typing) to reduce the risk of detection. However, there is always a possibility of account suspension if detected such as searching with Bing while MinecrosoftRewards is running or running multiple sessions at the same time.
 
 **Q: How many searches can I do per day?**
 
@@ -506,20 +506,20 @@ A: First Setup creates a separate browser profile for each account. You only nee
 
 **Q: What if the app freezes?**
 
-A: You can force-close it (Ctrl+Alt+Delete → Task Manager → AutoRewarder → End Task). Your history/settings will be preserved.
+A: You can force-close it (Ctrl+Alt+Delete → Task Manager → MinecrosoftRewards → End Task). Your history/settings will be preserved.
 
 **Q: Why doesn't the app close when I click X?**
 
-A: Closing the window sends AutoRewarder to the system tray so it can keep running. Use **Exit** in the tray menu to fully close the app.
+A: Closing the window sends MinecrosoftRewards to the system tray so it can keep running. Use **Exit** in the tray menu to fully close the app.
 
 **Q: Can I run this on Mac or Linux?**
 
-A: AutoRewarder officially supports Windows (installer and portable) and Linux (standalone executable). This fork's [Releases page](https://github.com/EnderMagician/AutoRewarder---My-version/releases/latest) has the Windows installer; the portable Windows and Linux archives are on the [original project's Releases page](https://github.com/safarsin/AutoRewarder/releases/latest) and don't include this fork's changes. macOS is not officially supported.
+A: MinecrosoftRewards officially supports Windows (installer and portable) and Linux (standalone executable). This fork's [Releases page](https://github.com/EnderMagician/MinecrosoftRewards/releases/latest) has the Windows installer; the portable Windows and Linux archives are on the [original project's Releases page](https://github.com/safarsin/AutoRewarder/releases/latest) and don't include this fork's changes. macOS is not officially supported.
 
 ---
 
 **Last Updated**: December 2026
 
-**Version**: 4.7.0
+**Version**: 4.8.0
 
-Enjoy using AutoRewarder! 🎉
+Enjoy using MinecrosoftRewards! 🎉

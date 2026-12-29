@@ -32,7 +32,7 @@ a = Analysis(
     # urllib3 discovers Brotli backends at import time. PyInstaller can bundle
     # brotlicffi without its extension, producing a partial module that lacks
     # ``error`` and crashes the frozen app before the UI starts. Brotli support
-    # is optional for AutoRewarder's HTTP requests, so leave both backends out.
+    # is optional for the app's HTTP requests, so leave both backends out.
     excludes=['brotli', 'brotli._brotli', 'brotlicffi', 'brotlicffi._brotlicffi'],
     noarchive=False,
     optimize=0,
@@ -47,7 +47,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='AutoRewarder',
+    name='MinecrosoftRewards',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -67,5 +67,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='AutoRewarder',
+    name='MinecrosoftRewards',
 )

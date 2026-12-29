@@ -1,6 +1,6 @@
-# Contributing to AutoRewarder
+# Contributing to MinecrosoftRewards
 
-Thank you for your interest in helping improve AutoRewarder! Whether you want to write code, report bugs, or suggest new features, your contributions are highly appreciated.
+Thank you for your interest in helping improve MinecrosoftRewards! Whether you want to write code, report bugs, or suggest new features, your contributions are highly appreciated.
 
 ## Where to Start? (Good First Issues)
 

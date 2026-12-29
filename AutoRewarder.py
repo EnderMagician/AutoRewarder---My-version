@@ -1,5 +1,5 @@
 """
-Main entry point for the AutoRewarder application.
+Main entry point for the MinecrosoftRewards application.
 
 By default this script launches the desktop GUI (pywebview). When invoked
 with the `--headless` flag — typically by the OS-level autostart entry
@@ -67,7 +67,7 @@ if __name__ == "__main__":
 
     api = AutoRewarderAPI()
     window = webview.create_window(
-        title="AutoRewarder",
+        title="MinecrosoftRewards",
         url=os.path.join(GUI_DIR, "index.html"),
         js_api=api,
         width=640,
@@ -165,7 +165,7 @@ if __name__ == "__main__":
             pystray.MenuItem("Open", on_show, default=True),
             pystray.MenuItem("Exit", on_exit),
         )
-        icon = pystray.Icon("AutoRewarder", image, "AutoRewarder", menu)
+        icon = pystray.Icon("MinecrosoftRewards", image, "MinecrosoftRewards", menu)
         app_window.events.closing += on_closing
         icon.run_detached()
         return icon

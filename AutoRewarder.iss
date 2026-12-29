@@ -1,13 +1,15 @@
 [Setup]
-AppName=AutoRewarder
+AppName=MinecrosoftRewards
+; The old name on purpose: updates replace an installed AutoRewarder.
 AppId=AutoRewarder
-AppVersion=4.7.0
+UsePreviousGroup=no
+AppVersion=4.8.0
 AppPublisher=Sino Safarov
 AppPublisherURL=https://github.com/safarsin
-DefaultDirName={commonpf}\AutoRewarder
-DefaultGroupName=AutoRewarder
+DefaultDirName={commonpf}\MinecrosoftRewards
+DefaultGroupName=MinecrosoftRewards
 OutputDir=dist
-OutputBaseFilename=AutoRewarder-Setup-v4.7.0
+OutputBaseFilename=MinecrosoftRewards-Setup-v4.8.0
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=admin
@@ -19,20 +21,28 @@ LicenseFile=LICENSE
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+; Leftovers of the old product name
+Type: files; Name: "{app}\AutoRewarder.exe"
+Type: files; Name: "{commondesktop}\AutoRewarder.lnk"
+Type: files; Name: "{commonprograms}\AutoRewarder\AutoRewarder.lnk"
+Type: files; Name: "{commonprograms}\AutoRewarder\Uninstall.lnk"
+Type: dirifempty; Name: "{commonprograms}\AutoRewarder"
+
 [Files]
-Source: "dist\AutoRewarder\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\MinecrosoftRewards\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\AutoRewarder"; Filename: "{app}\AutoRewarder.exe"; IconFilename: "{app}\AutoRewarder.exe"
+Name: "{group}\MinecrosoftRewards"; Filename: "{app}\MinecrosoftRewards.exe"; IconFilename: "{app}\MinecrosoftRewards.exe"
 Name: "{group}\Uninstall"; Filename: "{uninstallexe}"; Tasks: not startmenu
-Name: "{commondesktop}\AutoRewarder"; Filename: "{app}\AutoRewarder.exe"; Tasks: desktopicon
+Name: "{commondesktop}\MinecrosoftRewards"; Filename: "{app}\MinecrosoftRewards.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional tasks:"
 Name: "startmenu"; Description: "Create Start Menu shortcut"; GroupDescription: "Additional tasks:"
 
 [Run]
-Filename: "{app}\AutoRewarder.exe"; Description: "Launch AutoRewarder"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\MinecrosoftRewards.exe"; Description: "Launch MinecrosoftRewards"; Flags: nowait postinstall skipifsilent unchecked
 Filename: "https://github.com/safarsin/AutoRewarder/blob/main/USER_GUIDE.md"; Description: "Read User Guide on GitHub"; Flags: shellexec nowait postinstall unchecked
 Filename: "https://github.com/safarsin/AutoRewarder"; Description: "Open GitHub repository (leave a star if you find this app useful)"; Flags: shellexec nowait postinstall skipifsilent unchecked
 Filename: "https://buymeacoffee.com/safarsin"; Description: "Support development (Buy me a coffee)"; Flags: shellexec nowait postinstall skipifsilent unchecked
@@ -92,7 +102,7 @@ begin
 
   if not Result then
   begin
-    ExitSetupWithError('AutoRewarder requires the following:' + #13#10#13#10 + ErrorMsg + #13#10 +
+    ExitSetupWithError('MinecrosoftRewards requires the following:' + #13#10#13#10 + ErrorMsg + #13#10 +
                        'Please install the required software and try again.');
   end;
 end;
@@ -102,7 +112,7 @@ begin
   if not CheckDependencies then
     Abort;
 
-  MsgBox('AutoRewarder will be installed.' + #13#10#13#10 +
+  MsgBox('MinecrosoftRewards will be installed.' + #13#10#13#10 +
          'System Requirements:' + #13#10 +
          '• Windows 10 or later' + #13#10 +
          '• Microsoft Edge' + #13#10 +

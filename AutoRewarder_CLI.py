@@ -1,5 +1,5 @@
 """
-AutoRewarder headless / scheduled runner (multi-account aware).
+MinecrosoftRewards headless / scheduled runner (multi-account aware).
 
 Launched automatically by the OS autostart entry (written by the Settings
 toggle "Start with Windows/Linux"): both on Windows (HKCU Run) and Linux
@@ -303,7 +303,7 @@ def _run_account(api, acc, pc_override=None, mobile_override=None, force=False):
                 break
         if not waited_once:
             account_log(
-                f"Waiting for another AutoRewarder run to finish before '{label}'…"
+                f"Waiting for another MinecrosoftRewards run to finish before '{label}'…"
             )
             waited_once = True
         now = datetime.now()
@@ -351,7 +351,7 @@ def _run_account(api, acc, pc_override=None, mobile_override=None, force=False):
 def main():
     """Parse CLI args and run scheduled or targeted accounts."""
     parser = argparse.ArgumentParser(
-        description="AutoRewarder headless / scheduled runner (multi-account aware)"
+        description="MinecrosoftRewards headless / scheduled runner (multi-account aware)"
     )
     parser.add_argument(
         "--account",

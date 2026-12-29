@@ -1,4 +1,4 @@
-"""Shared utility helpers for AutoRewarder."""
+"""Shared utility helpers for MinecrosoftRewards."""
 
 import time
 import random
@@ -197,7 +197,7 @@ def check_for_updates(logger=None):
         tuple: (is_update_available (bool), latest_version (str or None))
     """
     try:
-        headers = {"User-Agent": "AutoRewarder-App"}
+        headers = {"User-Agent": "MinecrosoftRewards-App"}
 
         response = requests.get(
             f"https://api.github.com/repos/{REPO}/releases/latest",

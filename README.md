@@ -1,27 +1,27 @@
 <div align="center">
 
-<img src="assets/icon.png" width="96" alt="AutoRewarder icon: a baby void dragon">
+<img src="assets/icon.png" width="96" alt="MinecrosoftRewards icon: a baby void dragon">
 
-# AutoRewarder
+# MinecrosoftRewards
 
 **Microsoft Rewards on autopilot, for one account or a whole island of them.**
 
-![Stars](https://img.shields.io/github/stars/EnderMagician/AutoRewarder---My-version?style=for-the-badge&label=STARS&color=e3b341)
-![Downloads](https://img.shields.io/github/downloads/EnderMagician/AutoRewarder---My-version/total?style=for-the-badge&label=DOWNLOADS&color=3FB950)
-![Release](https://img.shields.io/github/v/release/EnderMagician/AutoRewarder---My-version?style=for-the-badge&label=RELEASE&color=a970ff)
+![Stars](https://img.shields.io/github/stars/EnderMagician/MinecrosoftRewards?style=for-the-badge&label=STARS&color=e3b341)
+![Downloads](https://img.shields.io/github/downloads/EnderMagician/MinecrosoftRewards/total?style=for-the-badge&label=DOWNLOADS&color=3FB950)
+![Release](https://img.shields.io/github/v/release/EnderMagician/MinecrosoftRewards?style=for-the-badge&label=RELEASE&color=a970ff)
 
-[**Download**](https://github.com/EnderMagician/AutoRewarder---My-version/releases/latest) · [**User guide**](USER_GUIDE.md) · [What's new](#whats-new-in-46) · [Screenshots](#screenshots) · [Development](#development)
+[**Download**](https://github.com/EnderMagician/MinecrosoftRewards/releases/latest) · [**User guide**](USER_GUIDE.md) · [What's new](#whats-new-in-46) · [Screenshots](#screenshots) · [Development](#development)
 
 <img src="assets/screenshots/v4.6/batch_run.webp" width="520" alt="A Run all batch in the main window: a pillar fills as Sam's searches finish, then the dragon moves on to Robin">
 
 </div>
 
-AutoRewarder is a desktop app that does the daily Microsoft Rewards routine in Microsoft Edge: Bing searches for PC and mobile, the Daily Set, More Activities and Visual Search. Start it by hand, run all your accounts in one go, or give each account its own schedule.
+MinecrosoftRewards is a desktop app that does the daily Microsoft Rewards routine in Microsoft Edge: Bing searches for PC and mobile, the Daily Set, More Activities and Visual Search. Start it by hand, run all your accounts in one go, or give each account its own schedule.
 
 On the main window every account is a pillar: click its crystal to switch accounts, watch it fill up while running (a healing beam links the crystal to the baby void dragon), and click the dragon or visiting Endermen to play with them.
 
 > [!IMPORTANT]
-> Automating a third-party service may break its terms of service, and your account could be restricted. You use AutoRewarder at your own risk. See the [disclaimer](#disclaimer).
+> Automating a third-party service may break its terms of service, and your account could be restricted. You use MinecrosoftRewards at your own risk. See the [disclaimer](#disclaimer).
 
 ## Contents
 
@@ -45,7 +45,7 @@ On the main window every account is a pillar: click its crystal to switch accoun
 
 **Runs that finish the job**
 
-| When this happens | AutoRewarder now does this |
+| When this happens | MinecrosoftRewards now does this |
 | :--- | :--- |
 | One account fails during **Run all** | Goes on with the other accounts, then retries the missing work once at the end |
 | Edge dies in the middle of the searches | Opens a new browser and continues with the remaining ones |
@@ -58,7 +58,7 @@ On the main window every account is a pillar: click its crystal to switch accoun
 > [!TIP]
 > **Updating from an older version?** Close it completely first (tray icon → **Exit**). Your accounts and settings are kept. If you ever saved a Gemini API key, consider replacing it: older versions could write it to log files.
 
-Full list: [release notes](https://github.com/EnderMagician/AutoRewarder---My-version/releases/tag/v4.6.0).
+Full list: [release notes](https://github.com/EnderMagician/MinecrosoftRewards/releases/tag/v4.6.0).
 
 ---
 
@@ -66,7 +66,7 @@ Full list: [release notes](https://github.com/EnderMagician/AutoRewarder---My-ve
 
 | Platform | How |
 | :--- | :--- |
-| **Windows 10 or later** | Download `AutoRewarder-Setup-<version>.exe` from the [latest release](https://github.com/EnderMagician/AutoRewarder---My-version/releases/latest) and run it. Python is not needed. |
+| **Windows 10 or later** | Download `MinecrosoftRewards-Setup-<version>.exe` from the [latest release](https://github.com/EnderMagician/MinecrosoftRewards/releases/latest) and run it. Python is not needed. |
 | **Linux** | [Run from source](#run-from-source). |
 
 **You also need** Microsoft Edge, and on Windows .NET Framework 4.8 or higher (the installer checks for it). The app takes about 100 MB of disk space on Windows, and at least 1 GB of RAM is recommended.
@@ -219,7 +219,7 @@ Everything stays on your computer, apart from your normal Edge profile:
 | | Folder |
 | :--- | :--- |
 | **Windows** | `%LOCALAPPDATA%\AutoRewarder` |
-| **Linux** | `~/.local/share/AutoRewarder` |
+| **Linux** | `~/.local/share/AutoRewarder` (the folders keep the old name, so your accounts stay) |
 | **Portable** | The `config` folder next to the executable, if there is one |
 
 <details>
@@ -252,8 +252,8 @@ background_log.txt     # Log of background runs
 ### Run from source
 
 ```bash
-git clone https://github.com/EnderMagician/AutoRewarder---My-version.git
-cd AutoRewarder---My-version
+git clone https://github.com/EnderMagician/MinecrosoftRewards.git
+cd MinecrosoftRewards
 ```
 
 ```powershell
@@ -289,12 +289,12 @@ More than 400 tests cover the engine and the interface. The interface tests open
 
 | Result | Command | Output |
 | :--- | :--- | :--- |
-| App folder | `pyinstaller --noconfirm --clean AutoRewarder.spec` | `dist/AutoRewarder/` |
-| Portable, one file | `pyinstaller --noconfirm --clean AutoRewarder_Portable.spec` | `dist/AutoRewarder.exe` (Linux: `dist/AutoRewarder`) |
-| Windows installer | `& "C:\Program Files (x86)\Inno Setup 6\iscc.exe" AutoRewarder.iss` (PowerShell, after the app folder) | `dist/AutoRewarder-Setup-v<version>.exe` |
+| App folder | `pyinstaller --noconfirm --clean AutoRewarder.spec` | `dist/MinecrosoftRewards/` |
+| Portable, one file | `pyinstaller --noconfirm --clean AutoRewarder_Portable.spec` | `dist/MinecrosoftRewards.exe` (Linux: `dist/MinecrosoftRewards`) |
+| Windows installer | `& "C:\Program Files (x86)\Inno Setup 6\iscc.exe" AutoRewarder.iss` (PowerShell, after the app folder) | `dist/MinecrosoftRewards-Setup-v<version>.exe` |
 
 > [!WARNING]
-> On Linux the first two builds use the same path, `dist/AutoRewarder`. Empty `dist/` between them.
+> On Linux the first two builds use the same path, `dist/MinecrosoftRewards`. Empty `dist/` between them.
 
 Pushing a `v*` tag builds the installer and publishes the release on GitHub.
 
@@ -359,12 +359,12 @@ Pushing a `v*` tag builds the installer and publishes the release on GitHub.
 
 Start with [Troubleshooting](USER_GUIDE.md#troubleshooting) and the [FAQ](USER_GUIDE.md#faq) in the user guide.
 
-This is a fork of [**safarsin/AutoRewarder**](https://github.com/safarsin/AutoRewarder), the original project. Issues and Discussions are turned off here, so use the original project's, and mention that you run this fork:
+MinecrosoftRewards was called AutoRewarder up to version 4.7.0. It is a fork of [**safarsin/AutoRewarder**](https://github.com/safarsin/AutoRewarder), the original project. Issues and Discussions are turned off here, so use the original project's, and mention that you run this fork:
 
 - [Issues](https://github.com/safarsin/AutoRewarder/issues) for bugs and feature requests
 - [Discussions](https://github.com/safarsin/AutoRewarder/discussions) for questions and ideas
 
-If AutoRewarder is useful to you, you can buy its original author a coffee:
+If MinecrosoftRewards is useful to you, you can buy its original author a coffee:
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_A_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/safarsin)
 
@@ -374,6 +374,6 @@ Released under the [MIT License](LICENSE). The Jersey 15 font is under the [SIL 
 
 ## Disclaimer
 
-Using automation with third-party services may violate their terms of service. You are responsible for how you use AutoRewarder.
+Using automation with third-party services may violate their terms of service. You are responsible for how you use MinecrosoftRewards.
 
 This is an unofficial project. It is not affiliated with or endorsed by Microsoft or Mojang. Microsoft Rewards, Bing, Edge and Minecraft are trademarks of the Microsoft group of companies.

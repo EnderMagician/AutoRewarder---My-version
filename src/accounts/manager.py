@@ -1,5 +1,5 @@
 """
-Account management for AutoRewarder.
+Account management for MinecrosoftRewards.
 
 Each account has its own isolated Edge profile, search history, daily-set
 status, and metadata. The account index lives at APP_DIR/accounts.json and the

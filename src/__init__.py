@@ -1,5 +1,5 @@
 """
-AutoRewarder: A Python package to automate Microsoft Rewards.
+MinecrosoftRewards: A Python package to automate Microsoft Rewards.
 """
 
 from .api import AutoRewarderAPI

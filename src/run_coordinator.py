@@ -1,4 +1,4 @@
-"""Runtime coordination for AutoRewarder processes.
+"""Runtime coordination for MinecrosoftRewards processes.
 
 The GUI and scheduled CLI can be active in separate processes.  This module
 uses a small lock file in the application's runtime-data directory so those
@@ -151,7 +151,7 @@ class RunLease:
 
 
 class RunCoordinator:
-    """Coordinate one active AutoRewarder run across local processes."""
+    """Coordinate one active MinecrosoftRewards run across local processes."""
 
     def __init__(
         self,

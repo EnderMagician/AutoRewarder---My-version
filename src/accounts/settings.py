@@ -403,7 +403,7 @@ class GlobalSettingsManager:
 
     def register_successful_run(self):
         """
-        Register a successful AutoRewarder run for the GitHub star prompt.
+        Register a successful MinecrosoftRewards run for the GitHub star prompt.
 
         Returns:
             dict: { "successful_runs": int, "star_prompt_status": str or None }

@@ -1,4 +1,4 @@
-name: AutoRewarder Linting
+name: MinecrosoftRewards Linting
 
 on:
   push:

@@ -1,5 +1,5 @@
 """
-One AutoRewarder window per data folder.
+One MinecrosoftRewards window per data folder.
 
 Two open windows would share the same settings files and Edge profiles, so a
 second launch asks the first one to show its window and then exits. Scheduled
@@ -39,6 +39,7 @@ _MAX_MISSING = 10
 def channel_address(app_dir: str = APP_DIR) -> str:
     """Return the channel name for one data folder."""
     folder = os.path.normcase(os.path.realpath(app_dir))
+    # The old name on purpose: an older version must not run next to this one.
     name = "AutoRewarder-" + hashlib.sha256(folder.encode("utf-8")).hexdigest()[:16]
     return rf"\\.\pipe\{name}" if sys.platform == "win32" else f"\0{name}"
 
@@ -179,22 +180,24 @@ def show_window(window) -> None:
 def tell_stuck() -> None:
     """Tell the user why no window opened."""
     text = (
-        "AutoRewarder is already running, but its window did not open.\n\n"
+        "MinecrosoftRewards is already running, but its window did not open.\n\n"
         "If an Edge sign-in window is still open, close it first. Then open "
-        "AutoRewarder from its tray icon. If that does not work, end AutoRewarder "
+        "MinecrosoftRewards from its tray icon. If that does not work, end MinecrosoftRewards "
         "in Task Manager and start it again."
     )
     if sys.platform == "win32":
         import ctypes
 
         # MB_ICONINFORMATION | MB_SETFOREGROUND
-        ctypes.windll.user32.MessageBoxW(None, text, "AutoRewarder", 0x40 | 0x10000)
+        ctypes.windll.user32.MessageBoxW(
+            None, text, "MinecrosoftRewards", 0x40 | 0x10000
+        )
         return
     try:
         from PySide6.QtWidgets import QApplication, QMessageBox
 
         app = QApplication(sys.argv[:1])
-        QMessageBox.information(None, "AutoRewarder", text)
+        QMessageBox.information(None, "MinecrosoftRewards", text)
         del app
     except Exception:
         print(text)

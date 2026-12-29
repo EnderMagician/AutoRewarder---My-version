@@ -92,6 +92,7 @@ AUTOSTART_TIME = "09:00"
 # autorewarder-<account_id>.{service,timer} on Linux. The unsuffixed
 # names (without account_id) are reserved as legacy markers from the
 # previous single-task design and only cleaned up, never created.
+# They keep the old product name, so existing tasks are found and replaced.
 _AUTOSTART_TASK_NAME = "AutoRewarder"
 _SYSTEMD_UNIT_NAME = "autorewarder"
 
@@ -194,7 +195,7 @@ def _describe_missing(missing, error=None):
 
 class AutoRewarderAPI:
     """
-    Core API class for AutoRewarder.
+    Core API class for MinecrosoftRewards.
 
     Bridges the pywebview GUI and the Selenium automation. Multi-account aware:
     the driver, history, daily-set, and meta managers are rebuilt whenever the
@@ -730,7 +731,7 @@ class AutoRewarderAPI:
                             env["XDG_DATA_DIRS"] = ":".join(clean_paths)
 
                 # start_new_session=True ensures the browser process survives
-                # even if the user closes AutoRewarder immediately after clicking a link.
+                # even if the user closes MinecrosoftRewards immediately after clicking a link.
                 subprocess.Popen(
                     [command, url],
                     stdout=subprocess.DEVNULL,
@@ -1245,11 +1246,11 @@ class AutoRewarderAPI:
         driver = None
         try:
             if self._closing:
-                raise RuntimeError("AutoRewarder is closing.")
+                raise RuntimeError("MinecrosoftRewards is closing.")
             driver = driver_manager.setup_driver(headless=True)
             self._background_driver = driver
             if self._closing:
-                raise RuntimeError("AutoRewarder is closing.")
+                raise RuntimeError("MinecrosoftRewards is closing.")
             yield driver
         finally:
             self._background_driver = None
@@ -2580,10 +2581,11 @@ class AutoRewarderAPI:
     #     resulting task carries StartWhenAvailable=true — without it,
     #     Windows silently skips daily triggers that fired while the
     #     machine was off, unlike systemd's Persistent=true on Linux.
+    #   * v3 follows the executable to its new name, MinecrosoftRewards.
     # Stored in global_settings as `autostart_schema_version`. Users on
     # autoStartUp=True with a lower version get all their tasks re-
     # registered on next launch.
-    _AUTOSTART_SCHEMA_VERSION = 2
+    _AUTOSTART_SCHEMA_VERSION = 3
 
     def _migrate_legacy_autostart(self):
         """
@@ -2854,7 +2856,7 @@ class AutoRewarderAPI:
                 .replace("'", "&apos;")
             )
 
-        description = f"AutoRewarder daily run ({label})"
+        description = f"MinecrosoftRewards daily run ({label})"
         # Past anchor date — only the HH:MM portion of StartBoundary
         # matters for DaysInterval=1 recurrence.
         start_boundary = f"2025-01-01T{run_time}:00"
@@ -2997,14 +2999,14 @@ class AutoRewarderAPI:
             desc_label = label or account_id
             service_file = (
                 "[Unit]\n"
-                f"Description=AutoRewarder daily run ({desc_label})\n\n"
+                f"Description=MinecrosoftRewards daily run ({desc_label})\n\n"
                 "[Service]\n"
                 "Type=oneshot\n"
                 f"ExecStart={cmd}\n"
             )
             timer_file = (
                 "[Unit]\n"
-                f"Description=Run AutoRewarder daily ({desc_label})\n\n"
+                f"Description=Run MinecrosoftRewards daily ({desc_label})\n\n"
                 "[Timer]\n"
                 f"OnCalendar=*-*-* {run_time}:00\n"
                 "Persistent=true\n"
@@ -3482,7 +3484,7 @@ class AutoRewarderAPI:
 
         def check_closing():
             if self._closing:
-                raise RuntimeError("AutoRewarder was closed during First Setup.")
+                raise RuntimeError("MinecrosoftRewards was closed during First Setup.")
 
         try:
             check_closing()
@@ -3556,7 +3558,7 @@ class AutoRewarderAPI:
         except Exception as e:
             if self._closing:
                 # Closed by us, not by the user after signing in.
-                self.log("First Setup cancelled because AutoRewarder was closed.")
+                self.log("First Setup cancelled because MinecrosoftRewards was closed.")
             elif is_network_error(e):
                 self.log(
                     "[ERROR] First Setup failed: the sign-in page could not be "
@@ -4436,7 +4438,7 @@ class AutoRewarderAPI:
 
         lease = self.run_coordinator.acquire(self.run_origin)
         if lease is None:
-            self.log("[WARNING] Another AutoRewarder run is already active.")
+            self.log("[WARNING] Another MinecrosoftRewards run is already active.")
             self._run_lock.release()
             self._call_ui("enable_start_button")
             return {**self._new_run_outcome(), "error": "busy"}
@@ -4461,9 +4463,9 @@ class AutoRewarderAPI:
 
         try:
             if daily_only:
-                self.log("Starting AutoRewarder (Daily tasks only)...")
+                self.log("Starting MinecrosoftRewards (Daily tasks only)...")
             else:
-                self.log("Starting AutoRewarder (Edge Edition)...")
+                self.log("Starting MinecrosoftRewards (Edge Edition)...")
             self._call_ui("update_status_indicator", "executing")
 
             if daily_only:

@@ -1,7 +1,7 @@
 """
-Configuration module for AutoRewarder.
+Configuration module for MinecrosoftRewards.
 
-This module defines constants and paths used throughout the AutoRewarder application,
+This module defines constants and paths used throughout the MinecrosoftRewards application,
 such as version information, repository details, platform-specific directories,
 and helpers to resolve per-account file paths (Edge profile, history, status, meta).
 """
@@ -10,13 +10,14 @@ import os
 import platform
 import sys
 
-CURRENT_VERSION = "v4.7.0"
-REPO = "EnderMagician/AutoRewarder---My-version"
+CURRENT_VERSION = "v4.8.0"
+REPO = "EnderMagician/MinecrosoftRewards"
 
 PLATFORM_NAME = platform.system()
 
 # Configs
 # Create a separate folder for the bot's profile to avoid conflicts with your main browser
+# It keeps the old product name, AutoRewarder, so existing accounts are found.
 APP_DIR = ""
 
 # Get Linux app directory
